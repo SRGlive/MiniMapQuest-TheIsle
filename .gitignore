@@ -1,0 +1,10 @@
+# never commit downloaded basemap art (copyright of the game developer)
+maps/gateway_basemap.*
+maps/gateway_water.*
+*.ini
+pins_isle.json
+*.log
+dist_release/
+third_party/obj/
+tests/results/
+selftest/

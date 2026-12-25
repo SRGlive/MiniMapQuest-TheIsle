@@ -1,0 +1,12 @@
+{
+  "description": "Gateway calibration (from VulnonaMAP Gateway v0.21 data, same numbers used by the open-source Isle overlays). World units are Unreal centimeters. swap_axes=true: image horizontal = world Y, image vertical = world X. North = -X, East = +Y, so north is up on the image.",
+  "map_name": "Gateway",
+  "world_bounds": { "min_x": -607000.0, "max_x": 509000.0, "min_y": -505000.0, "max_y": 607000.0 },
+  "pixel_bounds": { "min_x": 0.0, "max_x": 7800.0, "min_y": 0.0, "max_y": 7817.0 },
+  "invert_x": false,
+  "invert_y": false,
+  "swap_axes": true,
+  "north": "-X",
+  "basemap_url": "https://vulnona.com/game/map/map/Gateway_v0.21.7/base/3.webp",
+  "water_overlay_url": "https://vulnona.com/game/map/map/Gateway_v0.21.7/water/3.webp"
+}

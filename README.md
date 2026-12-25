@@ -1,0 +1,171 @@
+# Mini Map Quest: The Isle Edition
+
+**A free map companion and encrypted pack tracker for *The Isle* (Evrima).**
+Made in the style of Mini Map Quest, the Tarkov map app. Version 1.0.
+
+One small Windows program (MiniMapQuest_TheIsle.exe, about 0.8 MB). Nothing to install, no account, no ads, no payment.
+It does not start with Windows, and it does not touch your audio.
+
+---
+
+## New to *The Isle*? Here's what players actually use this for
+
+*The Isle* is a dinosaur survival game. **You play as a dinosaur.** You hatch small, grow up (Hatchling, Juvenile, Sub-adult, Adult),
+find food and water, and try not to get eaten by other players' dinosaurs. Players who group together are a **pack** (carnivores) or a **herd** (herbivores).
+
+The game itself gives you **no minimap and no compass on the HUD**. So players constantly ask:
+
+| Question players have | How this app answers it |
+|---|---|
+| *Where am I on the map?* | Your position marker on the Gateway map, updated whenever you copy your location in game. |
+| *Where is my pack?* | Live packmate dots with names, dinosaur tags (e.g. Carno · Adult), distance and direction. |
+| *Which way do I walk to the water / nest / my friend?* | Click a pin or packmate: you get **distance (m), compass bearing (e.g. NE 45°)** and an **ETA**. |
+| *Where did I see that body / nest / dangerous pack?* | **Survival pins**: Sanctuary, Migration Zone, Water Source, Nest, Corpse / Food, Danger / KOS Pack, Custom. Pins can be shared with the pack. |
+| *Where have I walked?* | A breadcrumb trail behind you (and behind packmates). |
+| *Which way is north?* | A compass ring around your marker, so you can match it with the in-game scent compass (**Q**). |
+
+Words you will see:
+- **Gateway**: the main Evrima map (island).
+- **Sanctuary**: a safer area meant for young dinosaurs.
+- **Migration Zone**: an area where the game wants dinosaurs to move to find food.
+- **KOS**: "kill on sight", a hostile player or pack.
+
+## Quick start (30 seconds)
+
+1. Double-click **MiniMapQuest_TheIsle.exe**.
+2. On first run it offers to **download the Gateway map** from VulnonaMAP. Choose **Yes** for the real map picture, or **No** to use the built-in stylized map (works offline). You can download later with the **Get map** button or Menu, *Download Gateway map*.
+3. Click **?** (or press **F1**) any time for the Quick Start help inside the app.
+
+### Try it without the game: Demo Mode
+
+You don't need *The Isle* installed to test this.
+Click **Demo** in the toolbar (or Menu, *Demo Mode*, or run the exe with the --demo option).
+A simulated dinosaur walks around Gateway, leaves a trail, and three simulated packmates
+(**Rexy** Carno · Adult, **Spike** Stego · Sub, **Sky** Ptera · Juvie) move around it.
+Try zooming, clicking packmates to navigate to them, right-clicking to drop pins and pings, and the roster panel.
+If you also join a pack room while in Demo Mode, your simulated position is shared with that room, so two PCs can test pack sync.
+
+## Using it with *The Isle*
+
+1. Set *The Isle* to **Borderless Windowed** (or Windowed). Overlays cannot draw over exclusive fullscreen.
+2. Put this window on top of the game (it is always-on-top by default) or on a second monitor.
+3. In game, press **Tab** to open the Status panel and **click the Asset Location numbers**. The game copies your X, Y, Z to the Windows clipboard.
+4. The app notices the new clipboard text and moves your marker. You never paste anything.
+   (Some players mention a bindable "Copy Location" key; sources disagree on whether it exists. Either way the coordinates land on the clipboard and the app picks them up.)
+
+Position only updates when you copy it, so the status bar shows **"updated … ago"**, and old packmate positions fade.
+
+The parser accepts:
+- Evrima: -123,456.789, 123,456.789, 12,345.6
+- European formats: -123.456,789, 123.456,789, 12.345,6 and -123 456,789, … as well as apostrophes, non-breaking spaces and the Unicode minus
+- Optional "Asset Location:" prefix and X=…, Y=…, Z=… labels
+- Legacy: (Lat: -123,456.789 Long: 123,456.789 Alt: 12.345)
+
+Other text you copy (chat, links, notes) is ignored.
+
+## Controls
+
+| Action | How |
+|---|---|
+| Move window | Drag the title bar |
+| Resize | Drag any edge or corner |
+| Zoom | Mouse wheel (or + / -) |
+| Pan | Drag the map |
+| Navigate to a pin or packmate | Click it (distance, bearing, ETA appear at the bottom). Esc clears the target. |
+| Add pin / ping / navigate | Right-click the map |
+| Ping / rally at a spot | Double-click the map (sent to the pack if you are in a room) |
+| Whole map | Menu, *Show whole map*, or double-click the title bar |
+| All settings | **Menu** button (opacity, layers, click-through, hotkeys, maps, ETA speed) |
+| Help | **?** button or F1 |
+
+**Click-through lock:** click **Lock**. Mouse clicks then pass through the map to the game.
+To unlock, use the tray icon (right-click, *Unlock click-through*), or turn on global hotkeys and press Ctrl+Alt+C.
+
+**Optional global hotkeys** (off by default; Menu, *Enable global hotkeys*):
+Ctrl+Alt+C click-through · Ctrl+Alt+F center on me · Ctrl+Alt+R roster · Ctrl+Alt+P ping my spot · Ctrl+Alt+D demo · Ctrl+Alt+T trail · Ctrl+Alt++ / Ctrl+Alt+- zoom.
+
+## Pack / herd sync (free and end-to-end encrypted)
+
+1. Click **Pack**. A room code like E-ABCD-EFGH-JKMN is generated. You can also type your own shared phrase (6+ characters).
+2. Send the code to your friends. Everyone who enters the same code joins the same room.
+3. Set your **Display Name** and optional **Dino species** and **Growth stage** (shown as e.g. Stego · Sub).
+
+How the privacy works (same design as Mini Map Quest multiplayer):
+- The room code is **never sent**. The relay topic is isle1/ plus the first 16 hex characters of SHA-256("isle-topic-v1|" + code), so even the relay cannot see the room name.
+- The encryption key is derived from the code with **PBKDF2-HMAC-SHA256, 100,000 iterations** (salt isle-key-v1).
+- Every position, ping and shared pin is sealed with **AES-256-GCM**: 0x01 | nonce(12) | ciphertext | tag(16). The channel name is authenticated, so a message cannot be replayed onto another channel. Tampered messages are rejected.
+- The relay is a free public MQTT broker over TLS (E codes go to broker.emqx.io, H codes to broker.hivemq.com). There is no MMQ server and nothing is stored after you leave.
+- The isle1/ prefix keeps Isle rooms separate from Tarkov Mini Map Quest rooms.
+
+Only players who choose to join your room share their position.
+
+### Why this beats paid trackers
+Some Isle trackers charge for squad features or need accounts, and at least one open-source overlay's group sync sends plain JSON with the room code in the topic name, so the relay (and anyone who learns the code) can read positions.
+This one is **free, needs no account, and is end-to-end encrypted**, with live trails, pings and shared pins.
+
+## Easy Anti-Cheat (EAC) safety
+
+*The Isle: Evrima* uses Easy Anti-Cheat. This app is a normal, separate Windows program:
+- It only **reads the Windows clipboard** (event-driven AddClipboardFormatListener, plus a light 500 ms sequence-number check as a fallback).
+- It draws its **own independent window**. It never opens, reads, writes, hooks or injects into the game process, never reads game memory, never changes game files, and never sends input to the game.
+- Its only network traffic is its own encrypted MQTT connection, and only while you are in a pack room (plus the optional one-time map download).
+
+This is the same out-of-process approach the existing open-source Isle overlays use. It is the community's reasoning, not a guarantee from the developer or EAC.
+Community servers can have their own rules about third-party tools, so check the rules of the server you play on.
+
+## Maps and copyright
+
+- The Gateway **basemap picture** is from VulnonaMAP (fan-made by Coco.N). Its artwork belongs to the game developer (Afterthought LLC), and redistribution is not permitted.
+  So **no map picture is included** in this project or release. The app downloads it directly from vulnona.com to your own PC, for your personal use, only if you ask.
+  It is saved as maps\gateway_basemap.webp next to the exe.
+- The **built-in stylized map** is drawn by the app (ocean, coordinate grid, zones and place names), so it works offline and before any download.
+- Place names and zone outlines (maps\gateway_pois.json) are factual coordinates from VulnonaMAP (Gateway v0.21 snapshot), included with attribution.
+- **Calibration** (maps\gateway_calibration.json): world X −607,000 … 509,000 cm, world Y −505,000 … 607,000 cm, axes swapped (image horizontal = world Y, image vertical = world X), reference image 7800 × 7817.
+  The mapping is normalized, so it works at any image resolution. North is −X and east is +Y, so north is up.
+- **Custom maps** (Spiro or future Evrima maps): Menu, *Load custom map image + calibration…*, or drag a PNG/JPG/WebP (and a calibration JSON) onto the window.
+  The calibration format matches the Companion's calibration.json (world_bounds, pixel_bounds, swap_axes, invert_x, invert_y).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| MiniMapQuest_TheIsle.exe | The app |
+| MiniMapQuest_TheIsle.ini | Settings (created on exit) |
+| pins_isle.json | Your saved pins |
+| maps\ | Calibration, POI data, downloaded basemap |
+| MiniMapQuest_TheIsle.log | Small log (pack join/leave) |
+| src\ | Source code and automated tests |
+| build.sh | Rebuild on Linux with mingw-w64 |
+
+If the exe folder is not writable, settings go to %LOCALAPPDATA%\MiniMapQuest_TheIsle.
+
+Command line: --demo starts in Demo Mode · --help opens Quick Start · --selftest <folder> runs automated tests and writes results.
+
+## Building from source
+
+Linux with mingw-w64 (x86_64-w64-mingw32-g++ and windres):
+
+    ./build.sh
+
+This builds dist_release/MiniMapQuest_TheIsle.exe and dist_release/mmq_isle_tests.exe (console tests).
+The WebP decoder is libwebp 1.5.0 (BSD license), built statically, so WebP maps load even without Microsoft's WebP extension.
+
+## Tests
+
+Run MiniMapQuest_TheIsle.exe --selftest <folder> or tests\run_tests.bat. They check:
+- coordinate parsing across US, EU, labeled, prefixed and Legacy formats, and rejection of unrelated text
+- Gateway world-to-map math against the documented formula, the inverse transform, and resolution independence
+- distance, bearing, compass names and ETA
+- SHA-256 and PBKDF2 test vectors, hashed isle1/ topic, AES-256-GCM round trip, tamper and wrong-key rejection, MQTT framing, JSON
+- embedded calibration / POI data and WebP decoding
+
+tests\mmq_isle_net_test.exe E (or H) is an optional live test: two clients join one room through the real broker and exchange an encrypted position.
+
+## Credits and license
+
+- Mini Map Quest design and encrypted multiplayer design: Richard George (SRGlive).
+- Map data and basemap: VulnonaMAP by Coco.N, https://vulnona.com/game/map/
+- WebP decoding: libwebp, Copyright Google Inc., BSD license (see THIRD_PARTY_NOTICES.md).
+- App code: MIT License (see LICENSE).
+
+*The Isle* is developed by Afterthought LLC. This project is not affiliated with or endorsed by Afterthought LLC.
