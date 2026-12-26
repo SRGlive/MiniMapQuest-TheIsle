@@ -1,7 +1,7 @@
 # MMQ: The Isle Edition
 
 **A free map companion and encrypted pack tracker for *The Isle* (Evrima).**
-Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.2.
+Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.4.
 
 One small Windows program (MiniMapQuest_TheIsle.exe, about 0.8 MB). Nothing to install, no account, no ads, no payment.
 It does not start with Windows, and it does not touch your audio.
@@ -77,14 +77,31 @@ Other text you copy (chat, links, notes) is ignored.
 | Add pin / ping / navigate | Right-click the map |
 | Ping / rally at a spot | Double-click the map (sent to the pack if you are in a room) |
 | Whole map | Menu, *Show whole map*, or double-click the title bar |
-| All settings | **Menu** button (opacity, layers, click-through, hotkeys, maps, ETA speed) |
+| All settings | **Menu** button (Map & Style, View, Layers & Customization, Pack / Multiplayer Room, Overlay & Hotkeys, Help & Credits) |
 | Help | **?** button or F1 |
 | Floating Mini-Map | Gold **Mini** button (top right) or Num0. Opens a separate Mini-Map window. The main map stays open. |
-| Layers | **Layers** button (bottom left), the right-edge layer buttons, or Menu > Map layers |
+| Layers | **Layers** button (bottom left), the bottom-bar layer chips, or Menu > Layers & Customization |
+| Customize a layer | Right-click a bottom-bar layer chip, or click its color swatch or gear in the Layers panel: Color, Size, Opacity, Reset to Default |
+| Map Style | **Detailed / Light / Dark** picker (top bar), or Menu > Map & Style |
 | Marker sizes | **Markers** button (bottom bar): S / M / L / XL or +/-10% for player, packmates, POIs and pins |
 | Quests & Survival Goals | **Quests** button (bottom bar) - placeholder for future Isle objectives |
 
-## Version 0.1.3: Map Style switcher and playtester fixes
+## Version 1.4: all-in-one update
+
+- **Menu wording:** **Pack / Multiplayer Room**, with **Join / create Multiplayer Room (Pack)...**.
+- **Pins and favorite icons:** right-click a custom pin for **Edit Pin...** (label, color, size 1x / 2x / 3x, optional favorite star) or **Delete Pin**. Right-click near a built-in POI, water, sanctuary, migration or food icon for **Highlight / Favorite: 1x (Normal)**, **2x (Double)** or **3x (Triple ★)**. Pin edits stay in `pins_isle.json`; icon highlights stay in `icon_favorites.json`. (GUI overhaul, per-layer customization, map styles)
+
+Version 1.4 combines everything from the earlier map-style and playtester update with the complete GUI overhaul.
+
+- **Complete GUI overhaul, matching the Tarkov Mini Map Quest theme:** the same dark bar and button palette, square buttons, gold **Mini** button, Segoe UI and panel borders.
+- **No more duplicate controls:** the top bar holds the title, the live coordinates, the **Detailed / Light / Dark** Map Style picker, **Menu**, **Mini**, **?**, and the window buttons. The bottom bar holds the quick layer chips (**Layers**, **Sanctuaries**, **Migrations**, **Water**, **Food**, **Regions**, **POIs**, **Pack**, **Trail**) plus zoom, **Center** and fit. The old right-edge strip is gone.
+- **Regrouped Menu:** Map & Style, View, Layers & Customization, Pack / Multiplayer Room, Overlay & Hotkeys, Help & Credits.
+- **Solid main map:** the main map is always drawn at 100% opacity, and the main-map opacity control is removed. The floating Mini-Map keeps its own opacity setting.
+- **Per-layer customization:** right-click any bottom-bar layer chip, or click the color swatch or gear icon in the **Layers** panel, to change that layer's **Color** (12 swatches or a hex code), **Size** (60-200%), and **Opacity** (15-200%), or **Reset to Default**. Changes show on the map right away and are saved in the `[layer_styles]` section of MiniMapQuest_TheIsle.ini. Menu > Layers & Customization can also open each layer's editor or reset all layers.
+- **Map Style switcher:** VulnonaMAP Detailed (by Coco.N), IsleMaps Light and IsleMaps Dark (by Pont & Emeara), each with its own calibration, switched instantly.
+- **Playtester upgrades:** brighter Sanctuary and Migration zones, a high-contrast gold player chevron with distinct per-player pack colors, zoom-aware primary and secondary region labels (Auto / On / Off), and cleaner Food / AI spawns that stay as small markers when zoomed out.
+
+## Earlier: Map Style switcher and playtester fixes (included in v1.4)
 
 - **Map Style** (bottom bar **Map: Detailed / Light / Dark** button cycles; or **Menu > Map Style**). Switching is instant, needs no restart, and keeps your zoom, pan, pins, trails and overlays. The choice is saved as `map_style` in the INI.
   - **VulnonaMAP (Detailed)**: the existing detailed Gateway basemap plus its water overlay.
@@ -96,7 +113,7 @@ Other text you copy (chat, links, notes) is ignored.
 - **Sanctuary and Migration zones** are drawn with stronger fill and a dark outline plus bright border. **Menu > Zone Opacity** sets 0% to 200% (`zone_opacity`).
 - **Your marker** is a bold gold chevron with a dark outline and light halo, plus a readable name pill. **Packmates** get distinct colours: Red, Purple, Cyan, Yellow, Orange, Lime, Pink, White. The colour name is shown in the pack roster next to the colour dot.
 - **Primary vs secondary regions**: major regions (Delta, Highland, South Plains, Swamps, Water Access, North Plains, Port, ...) stay visible at every zoom. Secondary sub-regions and landmarks (sites, gates, tunnels, bridges, ...) appear automatically when you zoom in. **Menu > Secondary Regions** or the Layers panel sets Auto / On / Off (`secondary_regions`).
-- **Food / AI spawns**: new **Food** button on the bottom bar, and the right-edge button is labelled Food. Spawn labels are larger, bold, and on a dark pill, and keep a readable size even when zoomed out.
+- **Food / AI spawns**: new **Food** button on the bottom bar,  When zoomed out, spawns are small dots and triangles. Full labels appear as you zoom in, on hover, or when the Food size is raised. Layer size can go down to 25%.
 
 ## Version 1.2: separate floating Mini-Map
 

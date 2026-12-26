@@ -32,7 +32,7 @@ using namespace isle;
 using namespace Gdiplus;
 
 static const wchar_t* APP_TITLE = L"MMQ: The Isle Edition";
-static const wchar_t* APP_VER = L"0.1.4";
+static const wchar_t* APP_VER = L"1.4";
 
 // ---------------------------------------------------------------- utilities
 static std::wstring ExeDir() { wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); std::wstring s = b; size_t p = s.find_last_of(L"\\/"); return s.substr(0, p); }
@@ -69,7 +69,8 @@ static PinStyle PIN[PK_COUNT] = {
     {L"Custom", L"*", Color(255, 230, 230, 230)},
     {L"Rally / Ping", L"R", Color(255, 255, 170, 40)},
 };
-struct Pin { std::wstring id, name, owner; int kind = PK_CUSTOM; double x = 0, y = 0, z = 0; bool shared = false; ULONGLONG created = 0, until = 0; };
+struct Pin { std::wstring id, name, owner; int kind = PK_CUSTOM; double x = 0, y = 0, z = 0; bool shared = false; ULONGLONG created = 0, until = 0;
+    int scale = 1; bool fav = false; bool hasCol = false; Color col = Color(255, 230, 230, 230); };   // v1.4: per-pin 1x/2x/3x, favorite star, custom color (missing in old pins_isle.json = defaults)
 
 struct Peer {
     std::wstring id, name, dino, stage; int col = 0; double x = 0, y = 0, z = 0, heading = -1; bool hasPos = false;
@@ -143,6 +144,7 @@ static bool g_demo = false; static double g_demoT = 0; static ULONGLONG g_demoLa
 static std::wstring g_status; static ULONGLONG g_statusUntil = 0;
 static bool g_showHelp = false;
 static std::wstring g_hoverTip; static POINT g_hoverPt{};
+static POINT g_cursorPt{}; static bool g_cursorOnMap = false;
 
 // pack
 static Room* g_room = nullptr; static NetConn* g_nc = nullptr; static long g_seq = 0; static ULONGLONG g_lastHello = 0, g_lastPosSent = 0; static bool g_posDirty = false;
@@ -260,7 +262,7 @@ static const Color LYDEF[LY_COUNT] = {Color(255, 80, 255, 120), Color(255, 215, 
     Color(255, 226, 214, 180), Color(255, 255, 214, 48), Color(255, 255, 200, 30), Color(255, 255, 150, 210), Color(255, 80, 210, 190)};
 struct LyStyle { bool hasCol = false; Color col; int size = 100; int opacity = 100; };
 static LyStyle g_ly[LY_COUNT];
-static const int LY_SIZE_MIN = 60, LY_SIZE_MAX = 200, LY_OP_MIN = 15, LY_OP_MAX = 200;
+static const int LY_SIZE_MIN = 25, LY_SIZE_MAX = 200, LY_OP_MIN = 15, LY_OP_MAX = 200;
 static const Color LYPAL[] = {Color(255,255,70,70), Color(255,255,150,40), Color(255,255,225,50), Color(255,120,230,90), Color(255,60,220,170), Color(255,70,190,255),
     Color(255,90,120,255), Color(255,180,110,255), Color(255,255,110,200), Color(255,245,245,245), Color(255,170,175,185), Color(255,40,44,52)};
 static const int LYPAL_N = 12;
@@ -307,14 +309,46 @@ static std::wstring PinsPath() { return g_dataDir + L"\\pins_isle.json"; }
 static void SavePins() {
     JV a = JV::Arr();
     for (auto& p : g_pins) { if (p.kind == PK_RALLY) continue; JV o = JV::Obj(); o.set("id", JV::Str(ToUtf8(p.id))); o.set("name", JV::Str(ToUtf8(p.name))); o.set("owner", JV::Str(ToUtf8(p.owner)));
-        o.set("kind", JV::Num(p.kind)); o.set("x", JV::Num(p.x)); o.set("y", JV::Num(p.y)); o.set("z", JV::Num(p.z)); o.set("shared", JV::Bool(p.shared)); a.a.push_back(o); }
+        o.set("kind", JV::Num(p.kind)); o.set("x", JV::Num(p.x)); o.set("y", JV::Num(p.y)); o.set("z", JV::Num(p.z)); o.set("shared", JV::Bool(p.shared));
+        if (p.scale != 1) o.set("scale", JV::Num(p.scale));
+        if (p.fav) o.set("fav", JV::Bool(true));
+        if (p.hasCol) o.set("color", JV::Str(ToUtf8(LyHex(p.col))));
+        a.a.push_back(o); }
     std::string s = JsonDump(a); WriteFileBytes(PinsPath(), s.data(), s.size());
 }
 static void LoadPins() {
     std::string s = ReadFileBytes(PinsPath()); JV a; if (s.empty() || !JsonParse(s, a) || a.t != JV::ARR) return;
     for (auto& o : a.a) { Pin p; p.id = FromUtf8(JStr(o, "id")); p.name = FromUtf8(JStr(o, "name")); p.owner = FromUtf8(JStr(o, "owner")); p.kind = std::clamp((int)JNum(o, "kind"), 0, PK_COUNT - 1);
-        p.x = JNum(o, "x"); p.y = JNum(o, "y"); p.z = JNum(o, "z"); p.shared = JBool(o, "shared"); g_pins.push_back(p); }
+        p.x = JNum(o, "x"); p.y = JNum(o, "y"); p.z = JNum(o, "z"); p.shared = JBool(o, "shared");
+        p.scale = std::clamp((int)JNum(o, "scale", 1), 1, 3); p.fav = JBool(o, "fav", false);
+        std::wstring pc = FromUtf8(JStr(o, "color")); Color cc; if (!pc.empty() && ParseHex(pc, cc)) { p.hasCol = true; p.col = cc; }
+        g_pins.push_back(p); }
 }
+// v1.4: per-icon Highlight / Favorite scale for built-in map icons (POIs, water, sanctuaries, migrations, food / AI spawns)
+struct IconFav { std::wstring key; int scale = 1; };
+static std::vector<IconFav> g_iconFav;
+static std::wstring IconFavPath() { return g_dataDir + L"\\icon_favorites.json"; }
+static std::wstring IconKey(const wchar_t* kind, const std::wstring& name, double x, double y) {
+    return std::wstring(kind) + L":" + name + L":" + std::to_wstring((long long)llround(x)) + L":" + std::to_wstring((long long)llround(y));
+}
+static int IconScale(const std::wstring& key) { for (auto& f : g_iconFav) if (f.key == key) return std::clamp(f.scale, 1, 3); return 1; }
+static void SaveIconFavs() {
+    JV a = JV::Arr();
+    for (auto& f : g_iconFav) if (f.scale > 1) { JV o = JV::Obj(); o.set("key", JV::Str(ToUtf8(f.key))); o.set("scale", JV::Num(f.scale)); a.a.push_back(o); }
+    std::string s = JsonDump(a); WriteFileBytes(IconFavPath(), s.data(), s.size());
+}
+static void LoadIconFavs() {
+    g_iconFav.clear();
+    std::string s = ReadFileBytes(IconFavPath()); JV a; if (s.empty() || !JsonParse(s, a) || a.t != JV::ARR) return;
+    for (auto& o : a.a) { IconFav f; f.key = FromUtf8(JStr(o, "key")); f.scale = std::clamp((int)JNum(o, "scale", 1), 1, 3); if (!f.key.empty() && f.scale > 1) g_iconFav.push_back(f); }
+}
+static void SetIconScale(const std::wstring& key, int scale) {
+    scale = std::clamp(scale, 1, 3);
+    for (auto it = g_iconFav.begin(); it != g_iconFav.end(); ++it) if (it->key == key) { if (scale <= 1) g_iconFav.erase(it); else it->scale = scale; SaveIconFavs(); return; }
+    if (scale > 1) { g_iconFav.push_back({key, scale}); SaveIconFavs(); }
+}
+static void DrawFavStar(Graphics& g, float x, float y, float size);
+
 static std::wstring NewId() { unsigned char r[6]; RandomBytes(r, 6); return FromUtf8(Hex(r, 6)); }
 
 // ---------------------------------------------------------------- map loading
@@ -755,7 +789,7 @@ enum {
 enum {
     IDM_HELP = 100, IDM_DEMO, IDM_DEMO_PEERS, IDM_PACK, IDM_LEAVE, IDM_COPYCODE, IDM_DOWNLOAD, IDM_CUSTOM, IDM_RESETMAP, IDM_CLICK, IDM_TOPMOST, IDM_FOLLOW, IDM_TRAIL, IDM_COMPASS, IDM_ROSTER,
     IDM_TOOLBAR, IDM_HOTKEYS, IDM_GRID, IDM_L_WATER, IDM_L_LOC, IDM_L_SANCT, IDM_L_MIGR, IDM_PEERTRAILS, IDM_FIT, IDM_CENTER, IDM_CLEARTRAIL, IDM_OPENFOLDER, IDM_README, IDM_EXIT, IDM_PASTE,
-    IDM_OPACITY_BASE = 200, IDM_SPEED_BASE = 220, IDM_PIN_BASE = 300, IDM_CTX_TARGET = 400, IDM_CTX_PING, IDM_CTX_DELETE, IDM_CTX_COPY, IDM_CTX_PIN_HERE
+    IDM_OPACITY_BASE = 200, IDM_SPEED_BASE = 220, IDM_PIN_BASE = 300, IDM_CTX_TARGET = 400, IDM_CTX_PING, IDM_CTX_DELETE, IDM_CTX_COPY, IDM_CTX_PIN_HERE, IDM_CTX_EDITPIN = 410, IDM_ICON_1X = 411, IDM_ICON_2X, IDM_ICON_3X
 };
 static void ShowMainMenu(int x, int y) {
     HMENU m = CreatePopupMenu();
@@ -803,13 +837,13 @@ static void ShowMainMenu(int x, int y) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)lay, L"Layers && Customization");
     // ---- Pack / Sync
     HMENU pk = CreatePopupMenu();
-    AppendMenuW(pk, MF_STRING, IDM_PACK, g_room ? (L"Pack room: " + g_roomPretty + L"  (change...)").c_str() : L"Join / create Pack room...");
+    AppendMenuW(pk, MF_STRING, IDM_PACK, g_room ? (L"Pack room: " + g_roomPretty + L"  (change...)").c_str() : L"Join / create Multiplayer Room (Pack)...");
     if (g_room) { AppendMenuW(pk, MF_STRING, IDM_COPYCODE, L"Copy pack room code"); AppendMenuW(pk, MF_STRING, IDM_LEAVE, L"Leave pack room"); }
     AppendMenuW(pk, MF_STRING | (g_set.roster ? MF_CHECKED : 0), IDM_ROSTER, L"Pack roster panel\tCtrl+Alt+R");
     AppendMenuW(pk, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(pk, MF_STRING | (g_demo ? MF_CHECKED : 0), IDM_DEMO, L"Demo Mode (simulate walk)\tCtrl+Alt+D");
     AppendMenuW(pk, MF_STRING | (g_set.demoPeers ? MF_CHECKED : 0), IDM_DEMO_PEERS, L"Demo includes simulated packmates");
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)pk, g_room ? (L"Pack / Sync:  " + g_roomPretty).c_str() : L"Pack / Sync");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)pk, g_room ? (L"Pack / Multiplayer Room:  " + g_roomPretty).c_str() : L"Pack / Multiplayer Room");
     // ---- Overlay & Hotkeys
     HMENU ov = CreatePopupMenu();
     AppendMenuW(ov, MF_STRING | (g_miniOpen ? MF_CHECKED : 0), IDM_MINI, L"Floating Mini-Map window\tNum0");
@@ -851,15 +885,74 @@ static void ShowMainMenu(int x, int y) {
     TrackPopupMenu(m, TPM_RIGHTBUTTON, x, y, 0, g_hwnd, nullptr);
     DestroyMenu(m);
 }
-static POINT g_ctxWorldPt{}; static std::wstring g_ctxPin, g_ctxPeer;
+static POINT g_ctxWorldPt{}; static std::wstring g_ctxPin, g_ctxPeer, g_ctxIcon;
+static bool PointInZone(const Zone& z, double wx, double wy) {
+    bool in = false; size_t n = z.pts.size();
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        double xi = z.pts[i].first, yi = z.pts[i].second, xj = z.pts[j].first, yj = z.pts[j].second;
+        if (((yi > wy) != (yj > wy)) && (wx < (xj - xi) * (wy - yi) / ((yj - yi) == 0 ? 1e-9 : (yj - yi)) + xi)) in = !in;
+    }
+    return in;
+}
+static bool IsSecondaryRegion(const std::wstring& n);
+static std::wstring HitBuiltInIcon(int sx, int sy) {
+    double best = 16.0; std::wstring key;
+    auto consider = [&](double x, double y, const std::wstring& k) {
+        double d = hypot(x - sx, y - sy);
+        if (d < best) { best = d; key = k; }
+    };
+    for (auto& p : g_pois.points) {
+        bool water = p.kind == "water";
+        bool secondary = !water && IsSecondaryRegion(p.name);
+        if (water && !g_set.showWater) continue;
+        if (!water && !secondary && !g_set.showLocations) continue;
+        if (secondary && !g_set.showSecondary) continue;
+        if (secondary && g_set.secondaryRegions == 2) continue;
+        if (secondary && g_set.secondaryRegions == 0 && g_scale < FitScale() * 2.2) continue;
+        double x, y; WorldToScreen(p.x, p.y, x, y);
+        consider(x, y, IconKey(water ? L"water" : L"poi", p.name, p.x, p.y));
+    }
+    if (g_set.showSpawns) for (auto& sp : g_spawns) {
+        bool an = sp.kind == "animal", mi = sp.kind == "mineral";
+        if (an && !g_set.spawnAnimal) continue; if (mi && !g_set.spawnMineral) continue; if (!an && !mi && !g_set.spawnPlant) continue;
+        double x, y; WorldToScreen(sp.x, sp.y, x, y);
+        consider(x, y, IconKey(L"food", sp.name, sp.x, sp.y));
+    }
+    if (!key.empty()) return key;
+    double wx, wy; ScreenToWorld(sx, sy, wx, wy);
+    for (auto& z : g_pois.zones) {
+        bool sanct = z.kind == "sanctuary";
+        if (sanct && !g_set.showSanct) continue; if (!sanct && !g_set.showMigr) continue;
+        if (z.pts.size() < 3) continue;
+        double cx, cy; WorldToScreen(z.cx, z.cy, cx, cy);
+        if (hypot(cx - sx, cy - sy) < 22 || PointInZone(z, wx, wy))
+            return IconKey(sanct ? L"sanct" : L"migr", z.name, z.cx, z.cy);
+    }
+    return L"";
+}
 static void ShowContext(int sx, int sy) {
     double wx, wy; ScreenToWorld(sx, sy, wx, wy); g_ctxWorldPt = {(LONG)wx, (LONG)wy};
     // hit pin / peer?
-    g_ctxPin.clear(); g_ctxPeer.clear();
+    g_ctxPin.clear(); g_ctxPeer.clear(); g_ctxIcon.clear();
     for (auto& p : g_pins) { double x, y; WorldToScreen(p.x, p.y, x, y); if (hypot(x - sx, y - sy) < 12) g_ctxPin = p.id; }
     for (auto& kv : g_peers) { if (!kv.second.hasPos) continue; double x, y; WorldToScreen(kv.second.x, kv.second.y, x, y); if (hypot(x - sx, y - sy) < 12) g_ctxPeer = kv.first; }
     HMENU m = CreatePopupMenu();
-    if (!g_ctxPin.empty()) { Pin* p = FindPin(g_ctxPin); AppendMenuW(m, MF_STRING, IDM_CTX_TARGET, (L"Navigate to pin: " + p->name).c_str()); AppendMenuW(m, MF_STRING, IDM_CTX_DELETE, L"Delete pin"); AppendMenuW(m, MF_SEPARATOR, 0, nullptr); }
+    if (!g_ctxPin.empty()) {
+        Pin* p = FindPin(g_ctxPin);
+        AppendMenuW(m, MF_STRING, IDM_CTX_TARGET, (L"Navigate to pin: " + p->name).c_str());
+        AppendMenuW(m, MF_STRING, IDM_CTX_EDITPIN, L"Edit Pin...");
+        AppendMenuW(m, MF_STRING, IDM_CTX_DELETE, L"Delete Pin");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    } else {
+        g_ctxIcon = HitBuiltInIcon(sx, sy);
+        if (!g_ctxIcon.empty()) {
+            int cur = IconScale(g_ctxIcon);
+            AppendMenuW(m, MF_STRING | (cur == 1 ? MF_CHECKED : 0), IDM_ICON_1X, L"Highlight / Favorite: 1x (Normal)");
+            AppendMenuW(m, MF_STRING | (cur == 2 ? MF_CHECKED : 0), IDM_ICON_2X, L"Highlight / Favorite: 2x (Double)");
+            AppendMenuW(m, MF_STRING | (cur == 3 ? MF_CHECKED : 0), IDM_ICON_3X, L"Highlight / Favorite: 3x (Triple ★)");
+            AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        }
+    }
     if (!g_ctxPeer.empty()) { AppendMenuW(m, MF_STRING, IDM_CTX_TARGET, (L"Navigate to packmate: " + g_peers[g_ctxPeer].name).c_str()); AppendMenuW(m, MF_SEPARATOR, 0, nullptr); }
     HMENU add = CreatePopupMenu();
     for (int k = 0; k < PK_RALLY; k++) AppendMenuW(add, MF_STRING, IDM_PIN_BASE + k, PIN[k].name);
@@ -878,6 +971,32 @@ static void PinDialogAt(int kind, double x, double y) {
     if (RunDialog(d) == 1) AddPin(kind, x, y, name, share == L"1");
 }
 
+static void EditPinDialog() {
+    Pin* p = FindPin(g_ctxPin); if (!p) return;
+    std::wstring name = p->name;
+    std::wstring color = p->hasCol ? LyHex(p->col) : L"";
+    std::wstring scale = std::to_wstring(std::clamp(p->scale, 1, 3));
+    std::wstring fav = p->fav ? L"1" : L"0";
+    DlgSpec d; d.title = L"Edit Pin";
+    d.fields = {
+        {L"Label", &name, nullptr},
+        {L"Color", &color, L"Hex color, e.g. #FFD700. Leave blank for the default color."},
+        {L"Size", &scale, L"1 = normal, 2 = double, 3 = triple"}
+    };
+    d.checks = {{L"Favorite (star highlight)", &fav}};
+    d.okText = L"Save";
+    if (RunDialog(d) != 1) return;
+    p = FindPin(g_ctxPin); if (!p) return;
+    if (!name.empty()) p->name = name;
+    int sc = _wtoi(scale.c_str()); p->scale = std::clamp(sc <= 0 ? 1 : sc, 1, 3);
+    p->fav = fav == L"1";
+    while (!color.empty() && iswspace(color.front())) color.erase(color.begin());
+    while (!color.empty() && iswspace(color.back())) color.pop_back();
+    if (color.empty()) p->hasCol = false;
+    else { Color c; if (ParseHex(color, c)) { p->hasCol = true; p->col = c; } }
+    SavePins();
+    SetStatus(L"Pin updated: " + p->name);
+}
 static void CopyText(const std::wstring& s) {
     if (!OpenClipboard(g_hwnd)) return; EmptyClipboard(); HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (s.size() + 1) * 2); if (h) { memcpy(GlobalLock(h), s.c_str(), (s.size() + 1) * 2); GlobalUnlock(h); SetClipboardData(CF_UNICODETEXT, h); }
     CloseClipboard(); g_clipSeq = GetClipboardSequenceNumber(); }
@@ -923,6 +1042,10 @@ static void DrawFallbackMap(Graphics& g, RECT m) {
     // stylized "land" hint: convex-ish blob is NOT drawn (we don't invent geography); zones give the shape context
     Pen border(Color(255, 70, 110, 140), 1.5f); g.DrawRectangle(&border, RectF((REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0)));
 }
+
+static void DrawFavStar(Graphics& g, float x, float y, float size) {
+    TextC(g, L"\u2605", RectF(x - size, y - size, size * 2, size * 2), size * 1.15f, Color(255, 255, 214, 48), true);
+}
 static void DrawGrid(Graphics& g, RECT m) {
     // grid every 100,000 cm (= 1 km) in world space, labeled in Vulnona-style thousands
     int gs = EffectiveStyle();
@@ -950,7 +1073,8 @@ static void DrawZones(Graphics& g) {
         int ly = sanct ? LY_SANCT : LY_MIGR;
         Color c = LyColor(ly, sanct ? Color(255, 80, 255, 120) : Color(255, 215, 120, 255));
         double zo = std::clamp(g_ly[ly].opacity, 0, 200) / 100.0;
-        float zk = LyK(ly);
+        int isc = IconScale(IconKey(sanct ? L"sanct" : L"migr", z.name, z.cx, z.cy));
+        float zk = LyK(ly) * (float)isc;
         auto A = [&](double a) { return (BYTE)std::clamp(a * zo, 0.0, 255.0); };
         SolidBrush fill(Color(A(sanct ? 80 : 72), c.GetR(), c.GetG(), c.GetB()));
         Pen halo(Color(A(150), 0, 0, 0), 4.2f * g_dpi * zk); Pen pen(Color(A(245), c.GetR(), c.GetG(), c.GetB()), 2.4f * g_dpi * zk);
@@ -958,7 +1082,8 @@ static void DrawZones(Graphics& g) {
         if (zo > 0) {
             g.FillPolygon(&fill, pts.data(), (INT)pts.size());
             g.DrawPolygon(&halo, pts.data(), (INT)pts.size()); g.DrawPolygon(&pen, pts.data(), (INT)pts.size());
-            if (g_scale > 0.11) { double sx, sy; WorldToScreen(z.cx, z.cy, sx, sy); TextShadow(g, (sanct ? L"Sanctuary: " : L"Migration: ") + z.name, (float)sx - 30, (float)sy - 7, 10.5f * zk, Color(A(255), c.GetR(), c.GetG(), c.GetB()), true); }
+            if (g_scale > 0.11 || isc > 1) { double sx, sy; WorldToScreen(z.cx, z.cy, sx, sy); TextShadow(g, (sanct ? L"Sanctuary: " : L"Migration: ") + z.name, (float)sx - 30, (float)sy - 7, 10.5f * zk, Color(A(255), c.GetR(), c.GetG(), c.GetB()), true);
+                if (isc >= 3) DrawFavStar(g, (float)sx - 38, (float)sy - 2, 7.f * g_dpi); }
         }
     }
 }
@@ -974,38 +1099,74 @@ static float PillWidth(Graphics& g, const std::wstring& t, float px) { Font* f =
 
 static void DrawSpawns(Graphics& g) {
     if (!g_set.showSpawns) return;
-    float k = FI() * LyK(LY_FOOD);
-    // Pass 1 draws every marker. Pass 2 draws the bold pill labels, skipping any label that would overlap one already drawn,
-    // so zoomed-out views stay readable instead of turning into a pile of overlapping text.
-    std::vector<RectF> placed;
+    float sizeK = LyK(LY_FOOD);
+    float k = FI() * sizeK;
+    // v1.4: compact markers that can shrink with the layer Size (down to 25%), and zoom-aware labels.
+    // Zoomed out, Food is small dots / triangles only, so the map is not flooded with red pills.
+    // Full pills come back as you zoom in, when the Food size is raised, or for the spawn under the cursor.
+    double zr = g_scale / std::max(1e-6, FitScale());
+    // Keep pills off through typical "zoomed out" views (including the demo's ~247% start).
+    bool showPills = zr >= 4.2;
+    if (g_ly[LY_FOOD].size >= 140) showPills = zr >= 3.2;   // larger custom Food size reveals labels a bit sooner
+    if (g_ly[LY_FOOD].size >= 175) showPills = zr >= 2.6;
     RECT mr = MapRect();
-    struct Lbl { std::wstring text; float x, y, fs; Color c; };
-    std::vector<Lbl> labels;
+    struct Mark { float sx, sy, r; std::wstring name; Color c; int isc = 1; };
+    std::vector<Mark> marks;
     for (auto& sp : g_spawns) {
         bool an = sp.kind == "animal", mi = sp.kind == "mineral";
         if (an && !g_set.spawnAnimal) continue; if (mi && !g_set.spawnMineral) continue; if (!an && !mi && !g_set.spawnPlant) continue;
         double sx, sy; WorldToScreen(sp.x, sp.y, sx, sy);
         Color c = LyColor(LY_FOOD, an ? Color(255, 255, 120, 90) : mi ? Color(255, 225, 225, 235) : Color(255, 150, 235, 90));
         c = Color(LyA(LY_FOOD, 255), c.GetR(), c.GetG(), c.GetB());
-        float r = (an ? 4.6f : 3.8f) * std::max(k, 0.9f * g_dpi);
-        SolidBrush b(c); Pen o(Color(240, 0, 0, 0), 1.4f);
+        int isc = IconScale(IconKey(L"food", sp.name, sp.x, sp.y));
+        float base = an ? 3.2f : 2.6f;
+        float r = base * std::clamp(k, 0.28f * g_dpi, 2.4f * g_dpi) * (float)isc;
+        if (!showPills) r *= 0.85f;
+        SolidBrush b(c); Pen o(Color(220, 0, 0, 0), std::max(0.8f, 1.1f * std::min(sizeK, 1.4f)));
         if (an) { PointF t[3] = {PointF((REAL)sx, (REAL)sy - r), PointF((REAL)sx + r, (REAL)sy + r * 0.8f), PointF((REAL)sx - r, (REAL)sy + r * 0.8f)}; g.FillPolygon(&b, t, 3); g.DrawPolygon(&o, t, 3); }
         else if (mi) { g.FillRectangle(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawRectangle(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); }
         else { g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); }
-        // v0.1.3: labels are bold, larger, on a dark pill, and never shrink below a readable screen size, even zoomed out
-        float fs = std::max(11.5f * std::min(k / g_dpi, 1.7f), 11.5f);
         if (sx < mr.left - 40 || sx > mr.right + 40 || sy < mr.top - 40 || sy > mr.bottom + 40) continue;
-        labels.push_back({sp.name, (float)sx + r + 3, (float)sy - fs * g_dpi * 0.8f, fs, c});
+        marks.push_back({(float)sx, (float)sy, r, sp.name, c, isc});
     }
-    for (auto& l : labels) {
-        float w = PillWidth(g, l.text, l.fs), h = l.fs * g_dpi * 1.45f + 2 * g_dpi;
-        RectF rc(l.x, l.y, w, h);
-        bool hit = false;
-        for (auto& q : placed) if (rc.X < q.X + q.Width && rc.X + rc.Width > q.X && rc.Y < q.Y + q.Height && rc.Y + rc.Height > q.Y) { hit = true; break; }
-        if (hit) continue;
-        placed.push_back(rc);
-        DrawPillLabel(g, l.text, l.x, l.y, l.fs, Color(l.c.GetA(), std::min(255, l.c.GetR() + 30), std::min(255, l.c.GetG() + 30), std::min(255, l.c.GetB() + 30)), Color((BYTE)(l.c.GetA() * 200 / 255), l.c.GetR(), l.c.GetG(), l.c.GetB()));
+    int hover = -1;
+    if (g_cursorOnMap) {
+        float best = 14.f * g_dpi;
+        for (int i = 0; i < (int)marks.size(); i++) {
+            float d = (float)hypot(marks[i].sx - g_cursorPt.x, marks[i].sy - g_cursorPt.y);
+            if (d < best) { best = d; hover = i; }
+        }
     }
+    auto pill = [&](const Mark& m, float fs) {
+        Font* f = MkFont(fs, true); RectF tm = Measure(g, m.name, f); delete f;
+        float padx = 2.4f * g_dpi, pady = 0.6f * g_dpi;
+        float w = tm.Width + padx * 2, h = fs * g_dpi * 1.28f + pady * 2;
+        return RectF(m.sx + m.r + 2.f * g_dpi, m.sy - h * 0.55f, w, h);
+    };
+    auto drawPill = [&](const Mark& m, float fs) {
+        RectF rc = pill(m, fs);
+        FillRound(g, rc, 3 * g_dpi, Color(200, 8, 10, 14), Color((BYTE)(m.c.GetA() * 200 / 255), m.c.GetR(), m.c.GetG(), m.c.GetB()));
+        TextC(g, m.name, rc, fs, Color(m.c.GetA(), std::min(255, m.c.GetR() + 30), std::min(255, m.c.GetG() + 30), std::min(255, m.c.GetB() + 30)), true);
+        return rc;
+    };
+    float fs = std::clamp(9.0f * sizeK, 6.5f, 13.5f);
+    std::vector<RectF> placed;
+    if (showPills) {
+        for (int i = 0; i < (int)marks.size(); i++) {
+            if (i == hover) continue;
+            RectF rc = pill(marks[i], fs);
+            bool hit = false;
+            for (auto& q : placed) if (rc.X < q.X + q.Width + 2 && rc.X + rc.Width + 2 > q.X && rc.Y < q.Y + q.Height + 1 && rc.Y + rc.Height + 1 > q.Y) { hit = true; break; }
+            if (hit) continue;
+            placed.push_back(rc);
+            drawPill(marks[i], fs);
+            if (marks[i].isc >= 3) DrawFavStar(g, marks[i].sx, marks[i].sy - marks[i].r - 6 * g_dpi, 5.5f * g_dpi);
+        }
+    } else {
+        for (auto& m : marks) if (m.isc >= 3) DrawFavStar(g, m.sx, m.sy - m.r - 5 * g_dpi, 5.f * g_dpi);
+        // favorites at 2x are already larger markers; 3x also gets a star even when labels are hidden
+    }
+    if (hover >= 0) drawPill(marks[hover], std::max(fs, 9.5f));
 }
 // v0.1.3: secondary = sub-regions / man-made landmarks (sites, gates, tunnels, bridges, collapsed points...). Everything else is a primary region.
 static bool IsSecondaryRegion(const std::wstring& n) {
@@ -1023,14 +1184,16 @@ static void DrawPois(Graphics& g) {
         if (!water && !secondary && !g_set.showLocations) continue;
         if (secondary && !g_set.showSecondary) continue;
         double sx, sy; WorldToScreen(p.x, p.y, sx, sy);
+        int isc = IconScale(IconKey(water ? L"water" : L"poi", p.name, p.x, p.y));
         if (water) {
-            float wk = k * LyK(LY_WATER); float r = 4.2f * wk;
+            float wk = k * LyK(LY_WATER) * (float)isc; float r = 4.2f * wk;
             Color wc = LyColor(LY_WATER, Color(255, 70, 175, 255));
             SolidBrush halo(LyCA(LY_WATER, wc, 90)); g.FillEllipse(&halo, (REAL)sx - r - 2.5f * wk, (REAL)sy - r - 2.5f * wk, 2 * r + 5 * wk, 2 * r + 5 * wk);
             SolidBrush b(LyCA(LY_WATER, wc, 255)); Pen o(Color(LyA(LY_WATER, 255), 5, 15, 30), 1.4f); Pen w(Color(LyA(LY_WATER, 255), 220, 245, 255), 1.0f);
             g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r - 1, (REAL)sy - r - 1, 2 * r + 2, 2 * r + 2);
             g.DrawEllipse(&w, (REAL)sx - r + 1.2f * k, (REAL)sy - r + 1.2f * k, 2 * r - 2.4f * k, 2 * r - 2.4f * k);
-            if (g_scale > 0.08) { Color wt = LyColor(LY_WATER, Color(255, 150, 215, 255)); TextShadow(g, p.name, (float)sx + r + 4, (float)sy - 8 * std::min(wk, 1.5f), 10.f * std::clamp(wk, 0.7f, 1.8f), Color(LyA(LY_WATER, 255), wt.GetR(), wt.GetG(), wt.GetB())); }
+            if (g_scale > 0.08 || isc > 1) { Color wt = LyColor(LY_WATER, Color(255, 150, 215, 255)); TextShadow(g, p.name, (float)sx + r + 4, (float)sy - 8 * std::min(wk, 1.5f), 10.f * std::clamp(wk, 0.7f, 1.8f), Color(LyA(LY_WATER, 255), wt.GetR(), wt.GetG(), wt.GetB())); }
+            if (isc >= 3) DrawFavStar(g, (float)sx, (float)sy - r - 7 * g_dpi, 6.f * g_dpi);
         } else {
             if (IsSecondaryRegion(p.name)) {
                 if (g_set.secondaryRegions == 2) continue;
@@ -1038,12 +1201,13 @@ static void DrawPois(Graphics& g) {
             }
             // primary regions stay visible at every zoom level (v0.1.3)
             int ly = secondary ? LY_SECONDARY : LY_REGION;
-            float rk = k * LyK(ly);
+            float rk = k * LyK(ly) * (float)isc;
             float r = (secondary ? 2.2f : 2.6f) * rk;
             Color rc = LyColor(ly, secondary ? Color(255, 226, 214, 180) : Color(255, 255, 250, 235));
             SolidBrush b(Color(LyA(ly, 255), rc.GetR(), rc.GetG(), rc.GetB())); Pen o(Color(LyA(ly, 240), 0, 0, 0), 1.2f);
             g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
             TextShadow(g, p.name, (float)sx + r + 3, (float)sy - 8 * std::min(rk, 1.5f), (secondary ? 10.f : 11.f) * std::clamp(rk, 0.7f, 1.8f), Color(LyA(ly, 255), rc.GetR(), rc.GetG(), rc.GetB()));
+            if (isc >= 3) DrawFavStar(g, (float)sx, (float)sy - r - 7 * g_dpi, 6.f * g_dpi);
         }
     }
 }
@@ -1081,8 +1245,10 @@ static void DrawPlayerChevron(Graphics& g, double sx, double sy, double ang, flo
 }
 static void DrawPinShape(Graphics& g, const Pin& p, double sx, double sy, bool target) {
     const PinStyle& st = PIN[p.kind];
-    Color pinC = LyColor(LY_POI, st.col); pinC = Color(LyA(LY_POI, 255), pinC.GetR(), pinC.GetG(), pinC.GetB());
-    float k = FN() * LyK(LY_POI);
+    Color baseC = p.hasCol ? p.col : st.col;
+    Color pinC = p.hasCol ? Color(LyA(LY_POI, 255), baseC.GetR(), baseC.GetG(), baseC.GetB()) : LyColor(LY_POI, st.col);
+    if (!p.hasCol) pinC = Color(LyA(LY_POI, 255), pinC.GetR(), pinC.GetG(), pinC.GetB());
+    float k = FN() * LyK(LY_POI) * (float)std::clamp(p.scale, 1, 3);
     float r = 8 * k;
     if (p.kind == PK_RALLY) {   // pulsing rally marker
         double ph = (GetTickCount64() - p.created) % 1200 / 1200.0; float rr = r + (float)(ph * 16 * k);
@@ -1093,6 +1259,7 @@ static void DrawPinShape(Graphics& g, const Pin& p, double sx, double sy, bool t
     g.FillPolygon(&b, d, 4); g.DrawPolygon(&o, d, 4);
     TextC(g, st.glyph, RectF((REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r), 8.5f * std::clamp(k / g_dpi, 0.6f, 2.2f), Color(255, 10, 10, 10), true);
     if (target) { Pen tp(Color(255, 255, 255, 255), 2.0f); tp.SetDashStyle(DashStyleDash); g.DrawEllipse(&tp, (REAL)sx - r - 5, (REAL)sy - r - 5, 2 * r + 10, 2 * r + 10); }
+    if (p.fav || p.scale >= 3) DrawFavStar(g, (float)sx + r * 0.85f, (float)sy - r * 0.95f, 6.f * g_dpi * std::max(1.f, (float)p.scale * 0.7f));
     std::wstring lab = p.name; if (p.kind == PK_RALLY && !p.owner.empty()) lab = p.owner + L": " + p.name;
     else if (!p.owner.empty() && p.owner != g_set.name) lab += L" (" + p.owner + L")";
     TextShadow(g, lab, (float)sx + r + 3, (float)sy - 8 * std::min(k / g_dpi, 1.6f), 10.f * std::clamp(k / g_dpi, 0.75f, 1.8f), pinC);
@@ -1180,7 +1347,7 @@ static void DrawTopBar(Graphics& g, RECT cr) {
         bs.push_back({B_HELP, L"?", L"Quick Start / Help (F1)", C_BTNTEXT, g_showHelp, 0});
     }
     bs.push_back({B_MINI, L"Mini", g_miniMode ? L"Close the floating Mini-Map (Num0). The main map stays open." : (g_miniOpen ? L"Close the floating Mini-Map window (Num0)." : L"Open a separate floating Mini-Map window (Num0)."), C_GOLD, g_miniMode || g_miniOpen, 1});
-    if (!g_miniMode) bs.push_back({B_MENU, L"Menu", L"Map & Style, Layers & Customization, Pack / Sync, Overlay & Hotkeys, Help & Credits", Color(255, 200, 204, 212), false, 0});
+    if (!g_miniMode) bs.push_back({B_MENU, L"Menu", L"Map & Style, Layers & Customization, Pack / Multiplayer Room, Overlay & Hotkeys, Help & Credits", Color(255, 200, 204, 212), false, 0});
     PlaceRow(g, bs, x, y, h, -1, g_miniMode ? 9.f : 10.f, S(4));
     int rightLimit = x - S(6);
     if (!g_miniMode) {
@@ -1316,7 +1483,7 @@ static void DrawRoster(Graphics& g, RECT m) {
     Text(g, title, (float)x + S(8), (float)y + S(4), 10.5f, C_ACCENT, true, false);
     ULONGLONG now = GetTickCount64();
     int ry = y + S(24);
-    if (ps.empty()) { Text(g, g_room ? L"Waiting for packmates..." : L"No pack yet. Menu > Pack / Sync.", (float)x + S(8), (float)ry + S(4), 9.5f, C_DIM, false, false); return; }
+    if (ps.empty()) { Text(g, g_room ? L"Waiting for packmates..." : L"No pack yet. Menu > Pack / Multiplayer Room.", (float)x + S(8), (float)ry + S(4), 9.5f, C_DIM, false, false); return; }
     for (auto* p : ps) {
         Color c = PEERCOL[p->col % 8];
         SolidBrush b(c); g.FillEllipse(&b, x + S(8), ry + S(6), S(11), S(11)); Pen rb(Color(255, 0, 0, 0), 1.4f); g.DrawEllipse(&rb, x + S(8), ry + S(6), S(11), S(11));
@@ -1556,7 +1723,7 @@ static void DrawLayerEditor(Graphics& g, RECT cr) {
     g_edHits.clear();
     if (g_editLayer < 0 || g_miniMode) return;
     int ly = g_editLayer;
-    int w = S(392), h = S(ly == LY_SECONDARY ? 318 : 286);
+    int w = S(440), h = S(ly == LY_SECONDARY ? 318 : 286);
     int x = g_editAnchor.x - w / 2, y = g_editAnchor.y - h - S(8);
     if (g_editAnchor.y < cr.bottom / 2) y = g_editAnchor.y + S(8);
     if (x + w > cr.right - S(6)) x = cr.right - S(6) - w; if (x < S(6)) x = S(6);
@@ -1601,8 +1768,8 @@ static void DrawLayerEditor(Graphics& g, RECT cr) {
     g_edHits.push_back({hx, ED_HEX});
     Text(g, L"Type a hex color, Enter to apply", (float)hx.right + S(8), (float)cy + S(4), 9.f, C_DIM, false, false);
     cy += S(32);
-    const int sp[4] = {60, 100, 140, 200};
-    auto sliderRow = [&](const wchar_t* name, int val, int lo, int hi, int sliderId, int presetBase, RECT& track, const int* presets) {
+    const int sp[6] = {25, 35, 50, 75, 100, 150};
+    auto sliderRow = [&](const wchar_t* name, int val, int lo, int hi, int sliderId, int presetBase, RECT& track, const int* presets, int npre) {
         Text(g, name, (float)x + S(12), (float)cy, 10.f, C_DIM, true, false);
         Text(g, Fmt(L"%d%%", val), (float)x + S(62), (float)cy, 10.f, accent.GetR() + accent.GetG() + accent.GetB() < 200 ? C_TEXT : Lighten(accent, 10), true, false);
         int tx0 = x + S(112), tx1 = x + w - S(14);
@@ -1611,7 +1778,7 @@ static void DrawLayerEditor(Graphics& g, RECT cr) {
         g_edHits.push_back({track, sliderId});
         cy += S(22);
         int px = x + S(112);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < npre; i++) {
             std::wstring lab = Fmt(L"%d%%", presets[i]);
             Font* f = MkFont(9.f, true); int pw = (int)Measure(g, lab, f).Width + S(14); delete f;
             RECT r{px, cy, px + pw, cy + S(18)};
@@ -1621,9 +1788,9 @@ static void DrawLayerEditor(Graphics& g, RECT cr) {
         }
         cy += S(26);
     };
-    sliderRow(L"Size", g_ly[ly].size, LY_SIZE_MIN, LY_SIZE_MAX, ED_SIZE_SL, ED_SIZEP0, g_sizeTrack, sp);
+    sliderRow(L"Size", g_ly[ly].size, LY_SIZE_MIN, LY_SIZE_MAX, ED_SIZE_SL, ED_SIZEP0, g_sizeTrack, sp, 6);
     static const int opPreset[4] = {15, 50, 100, 200};
-    sliderRow(L"Opacity", g_ly[ly].opacity, LY_OP_MIN, LY_OP_MAX, ED_OP_SL, ED_OPP0, g_opTrack, opPreset);
+    sliderRow(L"Opacity", g_ly[ly].opacity, LY_OP_MIN, LY_OP_MAX, ED_OP_SL, ED_OPP0, g_opTrack, opPreset, 4);
     if (ly == LY_SECONDARY) {
         Text(g, L"Mode", (float)x + S(12), (float)cy + S(2), 10.f, C_DIM, true, false);
         int px = x + S(112);
@@ -1661,7 +1828,7 @@ static bool HandleEditorClick(POINT p) {
         else if (id == ED_HEX) { g_hexFocus = true; }
         else if (id == ED_SIZE_SL) { g_edDrag = 1; ApplySliderAt(1, p.x); }
         else if (id == ED_OP_SL) { g_edDrag = 2; ApplySliderAt(2, p.x); }
-        else if (id >= ED_SIZEP0 && id < ED_SIZEP0 + 4) { const int sp[4] = {60, 100, 140, 200}; g_ly[ly].size = sp[id - ED_SIZEP0]; }
+        else if (id >= ED_SIZEP0 && id < ED_SIZEP0 + 6) { const int sp[6] = {25, 35, 50, 75, 100, 150}; g_ly[ly].size = sp[id - ED_SIZEP0]; }
         else if (id >= ED_OPP0 && id < ED_OPP0 + 4) { const int sp[4] = {15, 50, 100, 200}; g_ly[ly].opacity = sp[id - ED_OPP0]; }
         else if (id >= ED_SEC_AUTO && id <= ED_SEC_OFF) { g_set.secondaryRegions = id - ED_SEC_AUTO; }
         else if (id == ED_RESET) { ResetLayerStyle(ly); g_hexBuf = LyHex(LYDEF[ly]).substr(1); }
@@ -2184,6 +2351,10 @@ static void HandleCommand(int id) {
     case IDM_PASTE: g_lastClip.clear(); CheckClipboard(true); break;
     case IDM_CTX_PING: SendPing(g_ctxWorldPt.x, g_ctxWorldPt.y, L"Rally"); break;
     case IDM_CTX_DELETE: if (!g_ctxPin.empty()) DeletePin(g_ctxPin); break;
+    case IDM_CTX_EDITPIN: if (!g_ctxPin.empty()) EditPinDialog(); break;
+    case IDM_ICON_1X: if (!g_ctxIcon.empty()) { SetIconScale(g_ctxIcon, 1); SetStatus(L"Icon highlight: 1x (Normal)"); } break;
+    case IDM_ICON_2X: if (!g_ctxIcon.empty()) { SetIconScale(g_ctxIcon, 2); SetStatus(L"Icon highlight: 2x (Double)"); } break;
+    case IDM_ICON_3X: if (!g_ctxIcon.empty()) { SetIconScale(g_ctxIcon, 3); SetStatus(L"Icon highlight: 3x (Triple star)"); } break;
     case IDM_CTX_TARGET: if (!g_ctxPin.empty()) { g_targetType = 1; g_targetId = g_ctxPin; } else if (!g_ctxPeer.empty()) { g_targetType = 2; g_targetId = g_ctxPeer; } break;
     case IDM_CTX_TARGET + 50: g_targetType = 0; break;
     case IDM_CTX_PIN_HERE: if (g_hasPos) PinDialogAt(PK_CUSTOM, g_px, g_py); break;
@@ -2437,6 +2608,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0; }
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        { RECT mm = MapRect(); bool on = PtInRect(&mm, p) != 0; if (on != g_cursorOnMap || (on && (p.x != g_cursorPt.x || p.y != g_cursorPt.y))) { g_cursorOnMap = on; g_cursorPt = p; if (g_set.showSpawns) InvalidateRect(h, nullptr, FALSE); } }
         if (g_edDrag) { ApplySliderAt(g_edDrag, p.x); InvalidateRect(h, nullptr, FALSE); return 0; }
         if (g_dragging) { int dx = p.x - g_dragStart.x, dy = p.y - g_dragStart.y; if (abs(dx) + abs(dy) > 3) g_dragMoved = true;
             if (g_dragMoved) { g_cx = g_dragCx - dx / (7800.0 * g_scale); g_cy = g_dragCy - dy / (7817.0 * g_scale); if (g_set.follow) g_set.follow = false; InvalidateRect(h, nullptr, FALSE); } return 0; }
@@ -2444,7 +2616,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (tip != g_hoverTip) { g_hoverTip = tip; g_hoverPt = p; InvalidateRect(h, nullptr, FALSE); }
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
         return 0; }
-    case WM_MOUSELEAVE: if (!g_hoverTip.empty()) { g_hoverTip.clear(); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_MOUSELEAVE: g_cursorOnMap = false; if (!g_hoverTip.empty()) { g_hoverTip.clear(); InvalidateRect(h, nullptr, FALSE); } else InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONUP: {
         if (g_mainResizeHit) { EndMainResize(h); return 0; }
         if (g_edDrag) { g_edDrag = 0; ReleaseCapture(); SaveSettings(); return 0; }
@@ -2559,9 +2731,41 @@ static int AppSelfTest(const std::wstring& dir) {
         WritePrivateProfileStringW(L"layer_styles", L"water_color", L"not-a-color", IniPath().c_str());
         WritePrivateProfileStringW(L"isle", L"opacity", L"40", IniPath().c_str());
         LoadSettings();
-        C(g_ly[LY_WATER].size == LY_SIZE_MAX && g_ly[LY_WATER].opacity == LY_OP_MIN && !g_ly[LY_WATER].hasCol, L"out-of-range ini values are clamped (size 60-200, opacity 15-200) and bad colours ignored");
+        C(g_ly[LY_WATER].size == LY_SIZE_MAX && g_ly[LY_WATER].opacity == LY_OP_MIN && !g_ly[LY_WATER].hasCol, L"out-of-range ini values are clamped (size 25-200, opacity 15-200) and bad colours ignored");
         C(g_set.opacity == 100, L"a saved main-window opacity of 40% is ignored; main map stays 100%");
         Color hx; C(ParseHex(L"#1a2B3c", hx) && hx.GetR() == 0x1a && hx.GetG() == 0x2b && hx.GetB() == 0x3c && !ParseHex(L"#12", hx), L"hex colour parsing accepts #RRGGBB and rejects short input");
+        WritePrivateProfileStringW(L"layer_styles", L"food_size", L"10", IniPath().c_str());
+        LoadSettings();
+        C(g_ly[LY_FOOD].size == LY_SIZE_MIN && LY_SIZE_MIN == 25, L"layer size can go down to 25% and lower ini values clamp to 25%");
+
+        // ---- v1.4: pin edits and per-icon 2x/3x favorites ----
+        DeleteFileW((td + L"\\pins_isle.json").c_str());
+        DeleteFileW((td + L"\\icon_favorites.json").c_str());
+        g_pins.clear();
+        {
+            std::string old = "[{\"id\":\"old1\",\"name\":\"Old nest\",\"owner\":\"\",\"kind\":3,\"x\":10,\"y\":20,\"z\":0,\"shared\":false}]";
+            WriteFileBytes(PinsPath(), old.data(), old.size());
+        }
+        LoadPins();
+        C(g_pins.size() == 1 && g_pins[0].name == L"Old nest" && g_pins[0].scale == 1 && !g_pins[0].fav && !g_pins[0].hasCol, L"existing pins without scale/favorite/color load as 1x defaults");
+        g_pins[0].name = L"Edited nest"; g_pins[0].scale = 2; g_pins[0].fav = true; g_pins[0].hasCol = true; g_pins[0].col = Color(255, 255, 215, 0);
+        Pin extra; extra.id = L"p3"; extra.name = L"Triple pin"; extra.kind = PK_CUSTOM; extra.scale = 3; extra.fav = true; g_pins.push_back(extra);
+        SavePins();
+        g_pins.clear();
+        LoadPins();
+        C(g_pins.size() == 2 && g_pins[0].name == L"Edited nest" && g_pins[0].scale == 2 && g_pins[0].fav && g_pins[0].hasCol && g_pins[0].col.GetR() == 255 && g_pins[0].col.GetG() == 215, L"edited pin label, color, 2x size and favorite survive save + reload");
+        C(g_pins.size() == 2 && g_pins[1].scale == 3 && g_pins[1].fav, L"pin 3x size and favorite survive save + reload");
+        g_iconFav.clear();
+        SetIconScale(IconKey(L"water", L"Lake", 100, 200), 2);
+        SetIconScale(IconKey(L"food", L"Boar", -390000, 188000), 3);
+        g_iconFav.clear();
+        LoadIconFavs();
+        C(IconScale(IconKey(L"water", L"Lake", 100, 200)) == 2, L"per-icon 2x override survives save + reload");
+        C(IconScale(IconKey(L"food", L"Boar", -390000, 188000)) == 3, L"per-icon 3x favorite override survives save + reload");
+        SetIconScale(IconKey(L"water", L"Lake", 100, 200), 1);
+        g_iconFav.clear(); LoadIconFavs();
+        C(IconScale(IconKey(L"water", L"Lake", 100, 200)) == 1 && IconScale(IconKey(L"food", L"Boar", -390000, 188000)) == 3, L"setting an icon back to 1x clears only that override");
+        g_pins.clear();
         g_dataDir = saved;
     }
     if (f) { fwprintf(f, L"\n%d/%d app checks passed\n", checks - af, checks); fclose(f); }
@@ -2576,7 +2780,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (argc >= 2 && wcscmp(argv[1], L"--selftest") == 0) { std::wstring dir = argc >= 3 ? argv[2] : g_dataDir + L"\\selftest"; int r = AppSelfTest(dir); GdiplusShutdown(g_gdip); return r; }
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"MiniMapQuest_TheIsle_single_instance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND other = FindWindowW(L"MMQIsleMain", nullptr); if (other) { ShowWindow(other, SW_RESTORE); SetForegroundWindow(other); } return 0; }
-    LoadSettings(); LoadMapData(); LoadPins();
+    LoadSettings(); LoadMapData(); LoadPins(); LoadIconFavs();
     g_myId = NewId();
     bool startDemo = false, shot = false, startMini = false; int openPanel = 0; std::wstring shotPath;
     for (int i = 1; i < argc; i++) { if (wcscmp(argv[i], L"--demo") == 0) startDemo = true; if (wcsncmp(argv[i], L"--screenshot=", 13) == 0) { shot = true; shotPath = argv[i] + 13; } if (wcscmp(argv[i], L"--help") == 0) g_showHelp = true;
