@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Mini Map Quest: The Isle Edition  (MMQ: The Isle Edition)  -  v1.1 (Tarkov MMQ family look)
+//  Mini Map Quest: The Isle Edition  (MMQ: The Isle Edition)  -  v1.2 (Tarkov MMQ family look)
 //  A free, shareable map companion for The Isle (Evrima).
 //  Native Win32 + GDI+, same technology as Mini Map Quest (Tarkov). No injection, no hooks,
 //  no memory reads: the only game-related input is text the game itself puts on the clipboard.
@@ -31,8 +31,8 @@ int RunCoreTests(const wchar_t* outPath);
 using namespace isle;
 using namespace Gdiplus;
 
-static const wchar_t* APP_TITLE = L"Mini Map Quest: The Isle Edition";
-static const wchar_t* APP_VER = L"1.1";
+static const wchar_t* APP_TITLE = L"MMQ: The Isle Edition";
+static const wchar_t* APP_VER = L"1.2";
 
 // ---------------------------------------------------------------- utilities
 static std::wstring ExeDir() { wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); std::wstring s = b; size_t p = s.find_last_of(L"\\/"); return s.substr(0, p); }
@@ -97,6 +97,7 @@ struct Settings {
     double miniScale = 0, miniCx = 0.5, miniCy = 0.5;
     bool miniControls = true; int miniCtrlScale = 130;         // compact mini controls, 130% like Tarkov MMQ
     bool miniFollow = true;                                    // mini map keeps centred on you
+    bool miniTopmost = true, miniClickThrough = false;         // v1.2: floating Mini-Map window own always-on-top / click-through lock
     int sizePlayer = 100, sizePack = 100, sizePoi = 100, sizePin = 100;   // percent
     bool markerTrack = false;                                  // false = Fixed screen size, true = Track zoom
     bool numpad = true;                                        // numpad keys while the overlay has focus
@@ -152,10 +153,16 @@ static void SetStatus(const std::wstring& s, int ms = 5000) { g_status = s; g_st
 
 // ---------------------------------------------------------------- v1.1 view modes
 static bool g_miniMode = false;
+static HWND g_miniHwnd = nullptr; static bool g_miniOpen = false;
 static std::vector<Spawn> g_spawns;
 static bool g_showQuests = false, g_showLayers = false;
 static void StoreCurrentView();
 static void SetMiniMode(bool on);
+static bool g_fullscreen = false;
+static void ApplyMiniOpacity();
+static void SaveMiniRect();
+static void MiniFollowPlayer();
+static void ApplyMiniStyles();
 static void HandleCommand(int id);
 static double FitScale();
 
@@ -184,6 +191,7 @@ static void LoadSettings() {
     s.miniScale = _wtof(IniStr(L"mini_zoom", L"0").c_str()); s.miniCx = _wtof(IniStr(L"mini_cx", L"0.5").c_str()); s.miniCy = _wtof(IniStr(L"mini_cy", L"0.5").c_str());
     s.miniControls = IniInt(L"mini_controls", 1) != 0; s.miniCtrlScale = ClampPct(IniInt(L"mini_ctrl_scale", 130), 50, 250);
     s.miniFollow = IniInt(L"mini_follow", 1) != 0;
+    s.miniTopmost = IniInt(L"mini_topmost", 1) != 0; s.miniClickThrough = IniInt(L"mini_click_through", 0) != 0;
     s.sizePlayer = ClampPct(IniInt(L"size_player", 100), 40, 300); s.sizePack = ClampPct(IniInt(L"size_packmates", 100), 40, 300);
     s.sizePoi = ClampPct(IniInt(L"size_poi", 100), 40, 300); s.sizePin = ClampPct(IniInt(L"size_pins", 100), 40, 300);
     s.markerTrack = IniStr(L"marker_scaling", L"fixed") == L"track";
@@ -196,9 +204,9 @@ static void LoadSettings() {
 }
 static void SaveSettings() {
     Settings& s = g_set;
-    if (g_hwnd && !IsIconic(g_hwnd)) { RECT r; GetWindowRect(g_hwnd, &r);
-        if (g_miniMode) { s.miniX = r.left; s.miniY = r.top; s.miniW = r.right - r.left; s.miniH = r.bottom - r.top; }
-        else { s.winX = r.left; s.winY = r.top; s.winW = r.right - r.left; s.winH = r.bottom - r.top; } }
+    if (g_hwnd && !IsIconic(g_hwnd) && !g_fullscreen) { RECT r; GetWindowRect(g_hwnd, &r);
+        s.winX = r.left; s.winY = r.top; s.winW = r.right - r.left; s.winH = r.bottom - r.top; }
+    SaveMiniRect();
     IniSet(L"win_x", std::to_wstring(s.winX)); IniSet(L"win_y", std::to_wstring(s.winY)); IniSet(L"win_w", std::to_wstring(s.winW)); IniSet(L"win_h", std::to_wstring(s.winH));
     IniSet(L"opacity", std::to_wstring(s.opacity)); IniSet(L"click_through", s.clickThrough ? L"1" : L"0"); IniSet(L"always_on_top", s.topmost ? L"1" : L"0");
     IniSet(L"trail", s.trail ? L"1" : L"0"); IniSet(L"compass_ring", s.compass ? L"1" : L"0"); IniSet(L"follow_player", s.follow ? L"1" : L"0"); IniSet(L"roster", s.roster ? L"1" : L"0");
@@ -208,12 +216,13 @@ static void SaveSettings() {
     IniSet(L"name", s.name); IniSet(L"dino", s.dino); IniSet(L"growth", s.stage); IniSet(L"last_room", s.room); IniSet(L"color", std::to_wstring(s.color));
     IniSet(L"custom_map_image", s.mapImage); IniSet(L"custom_map_calibration", s.mapCal);
     IniSet(L"first_run_done", s.firstRunDone ? L"1" : L"0"); IniSet(L"help_seen", s.helpSeen ? L"1" : L"0");
-    StoreCurrentView();
+    if (!g_miniMode) { s.fullScale = g_scale; s.fullCx = g_cx; s.fullCy = g_cy; }   // while the floating Mini-Map paints, g_scale holds the mini view
+    else { s.miniScale = g_scale; s.miniCx = g_cx; s.miniCy = g_cy; }
     IniSet(L"full_zoom", Fmt(L"%.5f", s.fullScale)); IniSet(L"full_cx", Fmt(L"%.5f", s.fullCx)); IniSet(L"full_cy", Fmt(L"%.5f", s.fullCy));
     IniSet(L"mini_mode", s.miniMode ? L"1" : L"0");
     IniSet(L"mini_x", std::to_wstring(s.miniX)); IniSet(L"mini_y", std::to_wstring(s.miniY)); IniSet(L"mini_w", std::to_wstring(s.miniW)); IniSet(L"mini_h", std::to_wstring(s.miniH));
     IniSet(L"mini_opacity", std::to_wstring(s.miniOpacity)); IniSet(L"mini_zoom", Fmt(L"%.5f", s.miniScale)); IniSet(L"mini_cx", Fmt(L"%.5f", s.miniCx)); IniSet(L"mini_cy", Fmt(L"%.5f", s.miniCy));
-    IniSet(L"mini_controls", s.miniControls ? L"1" : L"0"); IniSet(L"mini_ctrl_scale", std::to_wstring(s.miniCtrlScale)); IniSet(L"mini_follow", s.miniFollow ? L"1" : L"0");
+    IniSet(L"mini_controls", s.miniControls ? L"1" : L"0"); IniSet(L"mini_ctrl_scale", std::to_wstring(s.miniCtrlScale)); IniSet(L"mini_follow", s.miniFollow ? L"1" : L"0"); IniSet(L"mini_topmost", s.miniTopmost ? L"1" : L"0"); IniSet(L"mini_click_through", s.miniClickThrough ? L"1" : L"0");
     IniSet(L"size_player", std::to_wstring(s.sizePlayer)); IniSet(L"size_packmates", std::to_wstring(s.sizePack)); IniSet(L"size_poi", std::to_wstring(s.sizePoi)); IniSet(L"size_pins", std::to_wstring(s.sizePin));
     IniSet(L"marker_scaling", s.markerTrack ? L"track" : L"fixed"); IniSet(L"numpad", s.numpad ? L"1" : L"0");
     IniSet(L"layer_pins", s.showPins ? L"1" : L"0"); IniSet(L"layer_packmates", s.showPack ? L"1" : L"0"); IniSet(L"layer_spawns", s.showSpawns ? L"1" : L"0");
@@ -305,7 +314,8 @@ static float g_dpiEarly = 1.0f;
 static int TopBarH() { return (int)lround((g_miniMode ? 22 : 26) * g_dpiEarly); }
 static int StatusH() { return g_miniMode ? 0 : (int)lround(22 * g_dpiEarly); }
 static int BottomBarH() { return (g_miniMode || !g_set.toolbar) ? 0 : (int)lround(28 * g_dpiEarly); }
-static RECT MapRect() { RECT r; GetClientRect(g_hwnd, &r); r.top += TopBarH(); r.bottom -= StatusH() + BottomBarH(); if (r.bottom < r.top + 10) r.bottom = r.top + 10; return r; }
+static HWND g_drawHwnd = nullptr;   // window currently being drawn / hit-tested (main or floating mini)
+static RECT MapRect() { RECT r; GetClientRect(g_drawHwnd ? g_drawHwnd : g_hwnd, &r); r.top += TopBarH(); r.bottom -= StatusH() + BottomBarH(); if (r.bottom < r.top + 10) r.bottom = r.top + 10; return r; }
 static double FitScale() { RECT m = MapRect(); double sw = (m.right - m.left) / 7800.0, sh = (m.bottom - m.top) / 7817.0; return std::max(0.005, std::min(sw, sh)); }
 static void StoreCurrentView() {
     if (g_miniMode) { g_set.miniScale = g_scale; g_set.miniCx = g_cx; g_set.miniCy = g_cy; }
@@ -337,7 +347,8 @@ static void UpdatePosition(double x, double y, double z, const wchar_t* source) 
     bool moved = !g_hasPos || DistanceM(g_px, g_py, x, y) > 0.5;
     g_px = x; g_py = y; g_pz = z; g_hasPos = true; g_posTime = now; g_posSource = source;
     if (moved) { g_trail.push_back({x, y, now}); if (g_trail.size() > 3000) g_trail.erase(g_trail.begin(), g_trail.begin() + 500); }
-    if (g_set.follow || (g_miniMode && g_set.miniFollow)) CenterOnPlayer();
+    if (g_set.follow) CenterOnPlayer();
+    MiniFollowPlayer();
     g_posDirty = true;
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -525,7 +536,11 @@ static void ApplyClickThrough() {
     SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex);
     SetStatus(g_set.clickThrough ? (g_set.hotkeys ? L"Click-through ON: mouse goes to the game. Press Ctrl+Alt+C to unlock." : L"Click-through ON: mouse goes to the game. Turn on hotkeys (menu) or use the tray icon to unlock.") : L"Click-through OFF: you can move, zoom and click the map.", 7000);
 }
-static void ApplyOpacity() { int op = g_miniMode ? g_set.miniOpacity : g_set.opacity; SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)(op * 255 / 100), LWA_ALPHA); }
+static void ApplyOpacity() { SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)(g_set.opacity * 255 / 100), LWA_ALPHA); }
+static void ApplyMiniOpacity();
+static void SaveMiniRect();
+static void MiniFollowPlayer();
+static void ApplyMiniStyles();
 static void ApplyTopmost() { SetWindowPos(g_hwnd, g_set.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
 static void RegisterHotkeys(bool on) {
     for (int i = HK_CLICK; i <= HK_TRAIL; i++) UnregisterHotKey(g_hwnd, i);
@@ -588,7 +603,7 @@ enum {
     IDM_LP_POIBIG, IDM_LP_POISMALL, IDM_LP_STRIP,
     IDM_MK_FIXED = 740, IDM_MK_TRACK, IDM_MK_P_UP, IDM_MK_P_DN, IDM_MK_M_UP, IDM_MK_M_DN, IDM_MK_I_UP, IDM_MK_I_DN, IDM_MK_N_UP, IDM_MK_N_DN, IDM_MK_RESET,
     IDM_MK_P0 = 760, IDM_MK_M0 = 770, IDM_MK_I0 = 780, IDM_MK_N0 = 790,
-    IDM_MINI = 810, IDM_QUESTS, IDM_NUMPAD, IDM_MINICTRL, IDM_MINIFOLLOW, IDM_MINICTRL_SIZE, IDM_MINI_OP0 = 830, IDM_FULLSCREEN, IDM_RESETPOS
+    IDM_MINI = 810, IDM_QUESTS, IDM_NUMPAD, IDM_MINICTRL, IDM_MINIFOLLOW, IDM_MINICTRL_SIZE, IDM_MINI_OP0 = 830, IDM_FULLSCREEN, IDM_RESETPOS, IDM_MINI_TOPMOST, IDM_MINI_LOCK
 };
 
 // ---------------------------------------------------------------- menus
@@ -600,7 +615,7 @@ enum {
 static void ShowMainMenu(int x, int y) {
     HMENU m = CreatePopupMenu(), op = CreatePopupMenu(), layers = CreatePopupMenu(), sp = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, IDM_HELP, L"Quick Start / Help\tF1");
-    AppendMenuW(m, MF_STRING | (g_miniMode ? MF_CHECKED : 0), IDM_MINI, L"Mini-Map mode\tNum0");
+    AppendMenuW(m, MF_STRING | (g_miniOpen ? MF_CHECKED : 0), IDM_MINI, L"Floating Mini-Map window\tNum0");
     AppendMenuW(m, MF_STRING | (g_showQuests ? MF_CHECKED : 0), IDM_QUESTS, L"Quests & Survival Goals (placeholder)");
     AppendMenuW(m, MF_STRING | (g_demo ? MF_CHECKED : 0), IDM_DEMO, L"Demo Mode (simulate walk)\tCtrl+Alt+D");
     AppendMenuW(m, MF_STRING | (g_set.demoPeers ? MF_CHECKED : 0), IDM_DEMO_PEERS, L"Demo includes simulated packmates");
@@ -852,7 +867,10 @@ static void DrawMmqButton(Graphics& g, const RECT& rr, const UiBtn& b, float fon
         Font* f = MkFont(fontPx, true); SolidBrush ct(b.lit ? Color(255, 200, 230, 170) : Color(255, 190, 190, 196)); g.DrawString(b.label.c_str(), -1, f, PointF(bx + bs + 4 * g_dpi, r.Y + (r.Height - fontPx * g_dpi * 1.4f) / 2), &ct); delete f;
         return;
     }
-    if (b.id == B_FULL) { Pen ip(Color(255, 225, 225, 225), 1.4f); float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2; g.DrawRectangle(&ip, cx - 5.5f, cy - 5.f, 11.f, 10.f); return; }
+    if (b.id == B_FULL) { Pen ip(Color(255, 225, 225, 225), 1.4f); float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+        if (!g_fullscreen) g.DrawRectangle(&ip, cx - 5.5f, cy - 5.f, 11.f, 10.f);
+        else { g.DrawRectangle(&ip, cx - 5.5f, cy - 2.5f, 8.f, 7.5f); g.DrawLine(&ip, cx - 3.f, cy - 5.f, cx + 5.5f, cy - 5.f); g.DrawLine(&ip, cx + 5.5f, cy - 5.f, cx + 5.5f, cy + 2.5f); }
+        return; }
     TextC(g, b.label, r, fontPx, txt, true);
 }
 static void PlaceRow(Graphics& g, std::vector<UiBtn>& bs, int& x, int y, int h, int dir, float fontPx, int gap) {
@@ -875,18 +893,17 @@ static void DrawTopBar(Graphics& g, RECT cr) {
     int pins = 0; for (auto& p : g_pins) if (p.kind != PK_RALLY) pins++;
     std::wstring mapName = g_mapSource == L"custom map" ? L"Custom" : L"Gateway";
     std::wstring title = g_miniMode ? Fmt(L"MMQ Isle %ls  Mini  %ls", APP_VER, mapName.c_str())
-        : Fmt(L"Mini Map Quest: The Isle Edition %ls     Map: %ls     pins: %d%s", APP_VER, mapName.c_str(), pins, g_demo ? L"     DEMO" : L"");
+        : Fmt(L"MMQ: The Isle Edition %ls     Map: %ls     pins: %d%s", APP_VER, mapName.c_str(), pins, g_demo ? L"     DEMO" : L"");
     Text(g, title, (float)S(8), (float)(th - S(17)) / 2 + 1, g_miniMode ? 9.5f : 11.f, Color(255, 205, 208, 214), true, false);
     int x = cr.right - S(4), h = th - S(8), y = S(4);
     std::vector<UiBtn> bs;
-    bs.push_back({B_CLOSE, L"\u2715", L"Close Mini Map Quest: The Isle Edition", C_BTNTEXT, false, 2});
-    bs.push_back({B_MIN, L"\u2014", L"Minimize", C_BTNTEXT, false, 0});
-    if (!g_miniMode) bs.push_back({B_HELP, L"?", L"Quick Start / Help (F1): how Isle players use this", C_BTNTEXT, false, 0});
-    bs.push_back({B_MINI, L"Mini", g_miniMode ? L"Back to the Full Map window (Num0). Mini position, size, zoom and opacity are remembered." : L"Mini-Map mode: a compact corner map that follows you (Num0). Keeps its own position, size, zoom and opacity.", C_GOLD, g_miniMode, 1});
+    bs.push_back({B_CLOSE, L"\u2715", g_miniMode ? L"Close the floating Mini-Map (the main map stays open)" : L"Close MMQ: The Isle Edition", C_BTNTEXT, false, 2});
     if (!g_miniMode) {
-        bs.push_back({B_QUESTS, L"Quests", L"Quests & Survival Goals (placeholder for future Isle objectives, mutations and diet goals)", Color(255, 120, 230, 160), g_showQuests, 0});
-        bs.push_back({B_FULL, L"", L"Full screen on / off", C_BTNTEXT, false, 0});
+        bs.push_back({B_MIN, L"\u2014", L"Minimize", C_BTNTEXT, false, 0});
+        bs.push_back({B_FULL, L"", g_fullscreen ? L"Leave full screen" : L"Full screen on this monitor", C_BTNTEXT, g_fullscreen, 0});
+        bs.push_back({B_HELP, L"?", L"Quick Start / Help (F1): how Isle players use this", C_BTNTEXT, false, 0});
     }
+    bs.push_back({B_MINI, L"Mini", g_miniMode ? L"Close the floating Mini-Map (Num0). The main map stays open." : (g_miniOpen ? L"Close the floating Mini-Map window (Num0). The main map stays as it is." : L"Open a separate floating Mini-Map window (Num0). The main map stays open. The Mini-Map keeps its own position, size, zoom and opacity."), C_GOLD, g_miniMode || g_miniOpen, 1});
     PlaceRow(g, bs, x, y, h, -1, g_miniMode ? 9.f : 10.f, S(3));
 }
 
@@ -899,7 +916,7 @@ static void DrawBottomBar(Graphics& g, RECT cr) {
     double fit = FitScale(); int zpct = (int)lround(g_scale / fit * 100);
     std::vector<UiBtn> bs;
     bs.push_back({B_LAYERS, L"Layers", L"Map layers: POIs, water, sanctuaries, migration zones, dinosaur / AI food spawns, pins, packmates", Color(255, 255, 196, 0), g_showLayers, 0});
-    bs.push_back({B_DEMO, g_demo ? L"Demo \u25A0" : L"Demo", L"Demo / Simulator: fake a walk so you can try everything without The Isle", C_TEAL, g_demo, 0});
+    bs.push_back({B_QUESTS, L"Quests", L"Quests & Survival Goals (placeholder for future Isle objectives, mutations and diet goals)", Color(255, 120, 230, 160), g_showQuests, 0});
     bs.push_back({B_PACK, g_room ? L"Pack \u25CF" : L"Pack", L"Join or create an encrypted pack room to see friends live", Color(255, 255, 130, 140), g_room != nullptr, 0});
     bs.push_back({B_MAPCTL, L"Map Control", L"Controls: numpad on/off, global Ctrl+Alt hotkeys, follow, click-through, always on top", Color(255, 170, 170, 180), g_set.numpad, 0});
     bs.push_back({B_ZOOM, Fmt(L"Zoom %d%%", zpct), L"Zoom in (click). Right-click this button to zoom out. Mouse wheel zooms at the cursor; Num+ / Num-.", Color(255, 120, 190, 255), false, 0});
@@ -913,6 +930,10 @@ static void DrawBottomBar(Graphics& g, RECT cr) {
     bs.push_back({B_MENU, L"Menu", L"All settings: opacity, layers, sizes, hotkeys, maps", Color(255, 200, 200, 210), false, 0});
     if (!g_map) bs.push_back({B_DL, L"Get map", L"Download the Gateway basemap from VulnonaMAP (personal use)", C_GOLD, false, 0});
     PlaceRow(g, bs, x, y, h, +1, 10.f, S(4));
+    {   // Demo sits by itself at the far right end of the bottom bar, away from the main controls
+        std::vector<UiBtn> dm; dm.push_back({B_DEMO, g_demo ? L"Demo \u25A0" : L"Demo", L"Demo / Simulator: fake a walk so you can try everything without The Isle", C_TEAL, g_demo, 0});
+        int rx = cr.right - S(6); PlaceRow(g, dm, rx, y, h, -1, 10.f, S(4));
+    }
 }
 
 static void DrawRightStrip(Graphics& g, RECT m) {
@@ -948,7 +969,7 @@ static void DrawMiniControls(Graphics& g, RECT m) {
     int h = (int)(S(18) * k), w = (int)(S(22) * k), gap = S(2);
     int x = m.left + S(6), y = m.top + S(6);
     struct E { int id; const wchar_t* label; const wchar_t* tip; };
-    E es[] = {{B_MC_ZOUT, L"\u2212", L"Zoom out (Num-)"}, {B_MC_ZIN, L"+", L"Zoom in (Num+)"}, {B_MC_CENTER, L"\u25CE", L"Center on me (Num5)"}, {B_MC_FULL, L"Full", L"Back to the Full Map window (Num0)"}};
+    E es[] = {{B_MC_ZOUT, L"\u2212", L"Zoom out (Num-)"}, {B_MC_ZIN, L"+", L"Zoom in (Num+)"}, {B_MC_CENTER, L"\u25CE", L"Center on me (Num5)"}, {B_MC_FULL, L"\u2715", L"Close the floating Mini-Map (Num0)"}};
     for (auto& e : es) {
         int ww = e.id == B_MC_FULL ? (int)(S(34) * k) : w;
         RECT r{x, y, x + ww, y + h};
@@ -1040,11 +1061,11 @@ L"CONTROLS\r\n"
 L"  Mouse wheel: zoom     Drag: pan     Right-click: add pins / ping / navigate     Drag title bar: move window\r\n"
 L"  Drag edges: resize    Double-click a pin or packmate: navigate to it (distance, bearing, ETA)\r\n"
 L"  Optional global hotkeys (Menu): Ctrl+Alt+C click-through, F center, R roster, P ping my spot, D demo, T trail, +/- zoom\r\n\r\n"
-L"NEW IN 1.1 (Mini Map Quest family look)\r\n"
-L"  Mini (top right) or Num0: Mini-Map mode, a compact corner map that follows you. Each mode remembers its own size.\r\n"
+L"MINI-MAP AND CONTROLS (Mini Map Quest family look)\r\n"
+L"  Mini (top right) or Num0: opens a separate floating Mini-Map window. The main map stays open.\r\n  The Mini-Map can be resized by dragging any edge or corner, zoomed with the wheel and moved by its title bar.\r\n"
 L"  Layers (bottom left) or the right-edge buttons: POIs, water, sanctuaries, migration, AI food spawns, pins, packmates.\r\n"
 L"  Markers (bottom bar): resize player, packmate, POI and pin markers; Fixed size or Track zoom.\r\n"
-L"  Quests (top bar): placeholder tab for future Isle objectives, with a simple survival checklist.\r\n"
+L"  Quests (bottom bar): placeholder tab for future Isle objectives, with a simple survival checklist.\r\n"
 L"  Numpad (while this window has focus): Num+ / Num- zoom, Num8/2/4/6 pan, Num5 center, Num0 Mini, Num7/Num1 marker size\r\n\r\n"
 L"DEMO MODE lets you try everything without owning or launching The Isle.\r\n"
 L"Click anywhere to close this help.";
@@ -1055,7 +1076,7 @@ static void DrawHelp(Graphics& g, RECT cr) {
     float w = std::min<float>((float)cr.right - 30, 720 * g_dpi), h = std::min<float>((float)cr.bottom - 100, 470 * g_dpi);
     float x = (cr.right - w) / 2, y = 40;
     FillRound(g, RectF(x, y, w, h), 8, Color(245, 18, 23, 31), C_ACCENT);
-    Text(g, L"Quick Start - Mini Map Quest: The Isle Edition", x + 16, y + 10, 14.f, C_ACCENT, true, false);
+    Text(g, L"Quick Start - MMQ: The Isle Edition", x + 16, y + 10, 14.f, C_ACCENT, true, false);
     Font* f = MkFont(10.5f); SolidBrush b(C_TEXT); g.DrawString(HELP_TEXT, -1, f, RectF(x + 16, y + 40, w - 32, h - 50), nullptr, &b); delete f;
 }
 
@@ -1129,6 +1150,9 @@ static void DrawQuestsPanel(Graphics& g, RECT cr) {
     int w = std::min<int>(S(440), cr.right - S(20)), rh = S(24);
     int h = S(150) + rh * NGOALS;
     int x = cr.right - w - S(10), y = TopBarH() + S(8);
+    for (auto& b : g_btns) if (b.id == B_QUESTS && b.r.top > cr.bottom / 2) { x = b.r.left; y = b.r.top - h - S(4); }
+    if (x + w > cr.right - S(4)) x = cr.right - S(4) - w; if (x < S(4)) x = S(4);
+    if (y < TopBarH()) y = TopBarH();
     if (h > cr.bottom - y - BottomBarH() - StatusH() - S(6)) h = cr.bottom - y - BottomBarH() - StatusH() - S(6);
     g_questsRect = {x, y, x + w, y + h};
     PanelBox(g, g_questsRect);
@@ -1242,7 +1266,7 @@ static void Paint(HWND h) {
 // ---------------------------------------------------------------- tray icon (lets you unlock click-through / exit even when locked)
 static NOTIFYICONDATAW g_nid{};
 static void TrayAdd() { g_nid = {}; g_nid.cbSize = sizeof g_nid; g_nid.hWnd = g_hwnd; g_nid.uID = 1; g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; g_nid.uCallbackMessage = WM_APP + 10;
-    g_nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1)); wcscpy(g_nid.szTip, L"Mini Map Quest: The Isle Edition"); Shell_NotifyIconW(NIM_ADD, &g_nid); }
+    g_nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1)); wcscpy(g_nid.szTip, L"MMQ: The Isle Edition"); Shell_NotifyIconW(NIM_ADD, &g_nid); }
 static void TrayRemove() { Shell_NotifyIconW(NIM_DELETE, &g_nid); }
 
 static void ToggleClickThrough() { g_set.clickThrough = !g_set.clickThrough; ApplyClickThrough(); SaveSettings(); InvalidateRect(g_hwnd, nullptr, FALSE); }
@@ -1250,7 +1274,7 @@ static void PingMySpot() { if (!g_hasPos) { SetStatus(L"No position yet to ping.
 
 
 // ---------------------------------------------------------------- v1.1 Mini-Map mode, full screen, marker menus
-static bool g_fullscreen = false; static RECT g_fsPrevRect{}; static bool g_fsPrevMini = false;
+static RECT g_fsPrevRect{}; static bool g_fsPrevMini = false;
 static void VirtualDesktop(int& vx, int& vy, int& vw, int& vh) { vx = GetSystemMetrics(SM_XVIRTUALSCREEN); vy = GetSystemMetrics(SM_YVIRTUALSCREEN); vw = GetSystemMetrics(SM_CXVIRTUALSCREEN); vh = GetSystemMetrics(SM_CYVIRTUALSCREEN); }
 static void PlaceWindow(const ViewState& v, int minW, int minH) {
     int vx, vy, vw, vh; VirtualDesktop(vx, vy, vw, vh);
@@ -1263,29 +1287,186 @@ static void SaveWindowRectTo(bool mini) {
     if (mini) { g_set.miniX = r.left; g_set.miniY = r.top; g_set.miniW = r.right - r.left; g_set.miniH = r.bottom - r.top; }
     else { g_set.winX = r.left; g_set.winY = r.top; g_set.winW = r.right - r.left; g_set.winH = r.bottom - r.top; }
 }
-static void SetMiniMode(bool on) {
-    if (on == g_miniMode || !g_hwnd) return;
-    if (g_fullscreen) { HandleCommand(IDM_FULLSCREEN); }
-    StoreCurrentView(); SaveWindowRectTo(g_miniMode);
-    g_miniMode = on; g_set.miniMode = on;
-    g_showLayers = false; g_showQuests = false;
-    if (on) {
-        ViewState v; v.w = g_set.miniW; v.h = g_set.miniH;
-        if (g_set.miniX == CW_USEDEFAULT) { RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0); v.x = wa.right - v.w - S(24); v.y = wa.bottom - v.h - S(24); }
-        else { v.x = g_set.miniX; v.y = g_set.miniY; }
-        PlaceWindow(v, S(200), S(180));
-        if (g_set.miniScale > 0) { g_scale = g_set.miniScale; g_cx = g_set.miniCx; g_cy = g_set.miniCy; }
-        else { g_scale = FitScale() * 3.0; }
-        if (g_set.miniFollow && g_hasPos) CenterOnPlayer();
-        SetStatus(L"Mini-Map mode. Num0 or Mini returns to the Full Map.", 4000);
-    } else {
-        ViewState v; v.x = g_set.winX; v.y = g_set.winY; v.w = g_set.winW; v.h = g_set.winH;
-        if (g_set.winX == CW_USEDEFAULT) { RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0); v.x = wa.left + S(60); v.y = wa.top + S(60); }
-        PlaceWindow(v, S(380), S(300));
-        if (g_set.fullScale > 0) { g_scale = g_set.fullScale; g_cx = g_set.fullCx; g_cy = g_set.fullCy; } else FitMap();
+
+// ---------------------------------------------------------------- v1.2 separate floating Mini-Map window (like Tarkov MMQ's mini HUD)
+static std::vector<Btn> g_miniBtns;
+static std::wstring g_miniHover; static POINT g_miniHoverPt{};
+static int g_miniResizeHit = 0; static POINT g_miniResizeStart{}; static RECT g_miniResizeRect{};
+static bool g_miniDragging = false, g_miniDragMoved = false; static POINT g_miniDragStart{}; static double g_miniDragCx = 0, g_miniDragCy = 0;
+
+// Temporarily makes the shared view/layout globals describe the floating Mini-Map, then puts the main view back.
+struct MiniScope {
+    double s, cx, cy; bool mini; HWND draw; std::vector<Btn> btns; std::wstring tip; POINT tp;
+    MiniScope() {
+        s = g_scale; cx = g_cx; cy = g_cy; mini = g_miniMode; draw = g_drawHwnd; btns = g_btns; tip = g_hoverTip; tp = g_hoverPt;
+        g_miniMode = true; g_drawHwnd = g_miniHwnd;
+        g_scale = g_set.miniScale; g_cx = g_set.miniCx; g_cy = g_set.miniCy;
+        if (g_scale <= 0) { g_scale = FitScale() * 3.0; g_cx = 0.5; g_cy = 0.5; }
+        if (g_set.miniFollow && g_hasPos) g_cal.WorldToNorm(g_px, g_py, g_cx, g_cy);
+        g_btns = g_miniBtns; g_hoverTip = g_miniHover; g_hoverPt = g_miniHoverPt;
     }
-    ApplyOpacity();
-    SaveSettings(); InvalidateRect(g_hwnd, nullptr, FALSE);
+    ~MiniScope() {
+        g_set.miniScale = g_scale; g_set.miniCx = g_cx; g_set.miniCy = g_cy;
+        g_miniBtns = g_btns; g_miniHover = g_hoverTip; g_miniHoverPt = g_hoverPt;
+        g_scale = s; g_cx = cx; g_cy = cy; g_miniMode = mini; g_drawHwnd = draw; g_btns = btns; g_hoverTip = tip; g_hoverPt = tp;
+    }
+};
+static void RedrawMini() { if (g_miniHwnd && IsWindowVisible(g_miniHwnd)) InvalidateRect(g_miniHwnd, nullptr, FALSE); }
+static void ApplyMiniOpacity() { if (g_miniHwnd) SetLayeredWindowAttributes(g_miniHwnd, 0, (BYTE)(g_set.miniOpacity * 255 / 100), LWA_ALPHA); }
+static void ApplyMiniStyles() {
+    if (!g_miniHwnd) return;
+    LONG_PTR ex = GetWindowLongPtrW(g_miniHwnd, GWL_EXSTYLE);
+    if (g_set.miniClickThrough) ex |= WS_EX_TRANSPARENT; else ex &= ~WS_EX_TRANSPARENT;
+    SetWindowLongPtrW(g_miniHwnd, GWL_EXSTYLE, ex);
+    SetWindowPos(g_miniHwnd, g_set.miniTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawMini();
+}
+static void SaveMiniRect() {
+    if (!g_miniHwnd || !IsWindowVisible(g_miniHwnd) || IsIconic(g_miniHwnd)) return;
+    RECT r; GetWindowRect(g_miniHwnd, &r);
+    g_set.miniX = r.left; g_set.miniY = r.top; g_set.miniW = r.right - r.left; g_set.miniH = r.bottom - r.top;
+}
+static void MiniFollowPlayer() { RedrawMini(); }   // the mini view re-centres on you every time it paints while "follows me" is on
+
+// Keeps the whole Mini-Map on a real monitor, so every edge and corner can be grabbed to resize it.
+static ViewState ClampToMonitor(ViewState v, int minW, int minH) {
+    RECT rc{v.x, v.y, v.x + v.w, v.y + v.h};
+    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi);
+    RECT wa = mi.rcWork; int mw = wa.right - wa.left, mh = wa.bottom - wa.top;
+    if (v.w < minW) v.w = minW; if (v.h < minH) v.h = minH;
+    if (v.w > mw) v.w = mw; if (v.h > mh) v.h = mh;
+    if (v.x < wa.left) v.x = wa.left; if (v.y < wa.top) v.y = wa.top;
+    if (v.x + v.w > wa.right) v.x = wa.right - v.w; if (v.y + v.h > wa.bottom) v.y = wa.bottom - v.h;
+    return v;
+}
+static LRESULT CALLBACK MiniProc(HWND h, UINT msg, WPARAM w, LPARAM l);
+static void ShowMiniMenu(int x, int y);
+static bool HandleNumpad(WPARAM key);
+static void EnsureMiniWnd() {
+    if (g_miniHwnd) return;
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{sizeof wc}; wc.style = CS_DBLCLKS; wc.lpfnWndProc = MiniProc; wc.hInstance = hi; wc.lpszClassName = L"MMQIsleMini"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon; RegisterClassExW(&wc);
+    g_miniHwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | (g_set.miniTopmost ? WS_EX_TOPMOST : 0), L"MMQIsleMini", L"MMQ: The Isle Edition - Mini-Map", WS_POPUP | WS_CLIPCHILDREN,
+        0, 0, g_set.miniW, g_set.miniH, nullptr, nullptr, hi, nullptr);
+    ApplyMiniOpacity(); ApplyMiniStyles();
+}
+static void SetMiniMode(bool on) {
+    if (!g_hwnd) return;
+    if (on) {
+        EnsureMiniWnd();
+        ViewState v; v.w = g_set.miniW > 0 ? g_set.miniW : 360; v.h = g_set.miniH > 0 ? g_set.miniH : 360;
+        if (g_set.miniX == CW_USEDEFAULT) {
+            MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+            v.x = mi.rcWork.right - v.w - S(24); v.y = mi.rcWork.bottom - v.h - S(24);
+        } else { v.x = g_set.miniX; v.y = g_set.miniY; }
+        v = ClampToMonitor(v, S(200), S(180));
+        SetWindowPos(g_miniHwnd, g_set.miniTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, v.x, v.y, v.w, v.h, SWP_NOACTIVATE);
+        ShowWindow(g_miniHwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(g_miniHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        g_miniOpen = true; g_set.miniMode = true;
+        SetStatus(L"Floating Mini-Map opened. Drag its edges or corners to resize it, the wheel zooms, drag its title bar to move it. Mini or Num0 closes it.", 6000);
+    } else {
+        if (g_miniHwnd) { SaveMiniRect(); ShowWindow(g_miniHwnd, SW_HIDE); SetWindowPos(g_miniHwnd, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+        g_miniOpen = false; g_set.miniMode = false;
+    }
+    SaveSettings(); InvalidateRect(g_hwnd, nullptr, FALSE); RedrawMini();
+}
+static void MiniZoomButton(double f) { RECT m = MapRect(); ZoomAt(f, (m.left + m.right) / 2, (m.top + m.bottom) / 2); }
+
+static LRESULT CALLBACK MiniProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    switch (msg) {
+    case WM_NCHITTEST: {
+        if (g_set.miniClickThrough) return HTTRANSPARENT;
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); RECT cr; GetClientRect(h, &cr);
+        for (auto& bt : g_miniBtns) if (PtInRect(&bt.r, p)) return HTCLIENT;   // buttons win over the resize border
+        int b = std::max(8, S(10)); bool L = p.x < b, R = p.x >= cr.right - b, T = p.y < b, B = p.y >= cr.bottom - b;
+        if (T && L) return HTTOPLEFT; if (T && R) return HTTOPRIGHT; if (B && L) return HTBOTTOMLEFT; if (B && R) return HTBOTTOMRIGHT;
+        if (L) return HTLEFT; if (R) return HTRIGHT; if (T) return HTTOP; if (B) return HTBOTTOM;
+        if (p.y < (int)lround(22 * g_dpiEarly)) { for (auto& bt : g_miniBtns) if (PtInRect(&bt.r, p)) return HTCLIENT; return HTCAPTION; }
+        return HTCLIENT; }
+    case WM_NCLBUTTONDOWN: {   // edge/corner reported by WM_NCHITTEST: resize by tracking the mouse ourselves
+        int hit = (int)w;
+        if (hit >= HTLEFT && hit <= HTBOTTOMRIGHT) {
+            g_miniResizeHit = hit; GetCursorPos(&g_miniResizeStart); GetWindowRect(h, &g_miniResizeRect); SetCapture(h); SetTimer(h, 77, 30, nullptr);
+            return 0; }
+        break; }
+    case WM_SETCURSOR: {
+        LRESULT hit = LOWORD(l);
+        LPCWSTR cur = nullptr;
+        if (hit == HTLEFT || hit == HTRIGHT) cur = IDC_SIZEWE; else if (hit == HTTOP || hit == HTBOTTOM) cur = IDC_SIZENS;
+        else if (hit == HTTOPLEFT || hit == HTBOTTOMRIGHT) cur = IDC_SIZENWSE; else if (hit == HTTOPRIGHT || hit == HTBOTTOMLEFT) cur = IDC_SIZENESW;
+        if (cur) { SetCursor(LoadCursorW(nullptr, cur)); return TRUE; }
+        break; }
+    case WM_GETMINMAXINFO: { MINMAXINFO* mm = (MINMAXINFO*)l; mm->ptMinTrackSize = {S(200), S(180)}; return 0; }
+    case WM_SIZING: case WM_SIZE: case WM_MOVE: InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_TIMER:
+        if (w == 77 && g_miniResizeHit && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            g_miniResizeHit = 0; KillTimer(h, 77); if (GetCapture() == h) ReleaseCapture(); SaveMiniRect(); SaveSettings(); }
+        return 0;
+    case WM_EXITSIZEMOVE: SaveMiniRect(); SaveSettings(); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: { MiniScope sc; Paint(h); return 0; }
+    case WM_LBUTTONDOWN: {
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        MiniScope sc;
+        for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) {
+            switch (bt.id) {
+            case B_CLOSE: case B_MINI: case B_MC_FULL: SetMiniMode(false); break;
+            case B_MC_ZIN: MiniZoomButton(1.25); break;
+            case B_MC_ZOUT: MiniZoomButton(0.8); break;
+            case B_MC_CENTER: if (g_hasPos) { g_cal.WorldToNorm(g_px, g_py, g_cx, g_cy); } break;
+            }
+            RedrawMini(); return 0; }
+        RECT m = MapRect(); if (!PtInRect(&m, p)) return 0;
+        g_miniDragging = true; g_miniDragMoved = false; g_miniDragStart = p; g_miniDragCx = g_cx; g_miniDragCy = g_cy; SetCapture(h); return 0; }
+    case WM_MOUSEMOVE: {
+        if (g_miniResizeHit && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            g_miniResizeHit = 0; KillTimer(h, 77); if (GetCapture() == h) ReleaseCapture(); SaveMiniRect(); SaveSettings(); }
+        if (g_miniResizeHit) {
+            POINT c; GetCursorPos(&c); int dx = c.x - g_miniResizeStart.x, dy = c.y - g_miniResizeStart.y;
+            RECT r = g_miniResizeRect; int hit = g_miniResizeHit;
+            if (hit == HTLEFT || hit == HTTOPLEFT || hit == HTBOTTOMLEFT) r.left += dx;
+            if (hit == HTRIGHT || hit == HTTOPRIGHT || hit == HTBOTTOMRIGHT) r.right += dx;
+            if (hit == HTTOP || hit == HTTOPLEFT || hit == HTTOPRIGHT) r.top += dy;
+            if (hit == HTBOTTOM || hit == HTBOTTOMLEFT || hit == HTBOTTOMRIGHT) r.bottom += dy;
+            int minW = S(200), minH = S(180);
+            if (r.right - r.left < minW) { if (hit == HTLEFT || hit == HTTOPLEFT || hit == HTBOTTOMLEFT) r.left = r.right - minW; else r.right = r.left + minW; }
+            if (r.bottom - r.top < minH) { if (hit == HTTOP || hit == HTTOPLEFT || hit == HTTOPRIGHT) r.top = r.bottom - minH; else r.bottom = r.top + minH; }
+            SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0; }
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        MiniScope sc;
+        if (g_miniDragging) { int dx = p.x - g_miniDragStart.x, dy = p.y - g_miniDragStart.y; if (abs(dx) + abs(dy) > 3) g_miniDragMoved = true;
+            if (g_miniDragMoved) { g_cx = g_miniDragCx - dx / (7800.0 * g_scale); g_cy = g_miniDragCy - dy / (7817.0 * g_scale); g_set.miniFollow = false; InvalidateRect(h, nullptr, FALSE); } return 0; }
+        std::wstring tip; for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) tip = bt.tip;
+        if (tip != g_hoverTip) { g_hoverTip = tip; g_hoverPt = p; InvalidateRect(h, nullptr, FALSE); }
+        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
+        return 0; }
+    case WM_MOUSELEAVE: { MiniScope sc; if (!g_hoverTip.empty()) { g_hoverTip.clear(); InvalidateRect(h, nullptr, FALSE); } return 0; }
+    case WM_NCLBUTTONUP:
+        if (g_miniResizeHit) { g_miniResizeHit = 0; KillTimer(h, 77); if (GetCapture() == h) ReleaseCapture(); SaveMiniRect(); SaveSettings(); return 0; }
+        break;
+    case WM_LBUTTONUP: {
+        if (g_miniResizeHit) { g_miniResizeHit = 0; KillTimer(h, 77); if (GetCapture() == h) ReleaseCapture(); SaveMiniRect(); SaveSettings(); return 0; }
+        if (!g_miniDragging) return 0; g_miniDragging = false; ReleaseCapture();
+        if (g_miniDragMoved) { SaveSettings(); return 0; }
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        MiniScope sc;
+        for (auto& pn : g_pins) { double x, y; WorldToScreen(pn.x, pn.y, x, y); if (hypot(x - p.x, y - p.y) < 12) { g_targetType = 1; g_targetId = pn.id; InvalidateRect(g_hwnd, nullptr, FALSE); RedrawMini(); return 0; } }
+        for (auto& kv : g_peers) { if (!kv.second.hasPos) continue; double x, y; WorldToScreen(kv.second.x, kv.second.y, x, y); if (hypot(x - p.x, y - p.y) < 12) { g_targetType = 2; g_targetId = kv.first; InvalidateRect(g_hwnd, nullptr, FALSE); RedrawMini(); return 0; } }
+        return 0; }
+    case WM_MOUSEWHEEL: {
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); int d = GET_WHEEL_DELTA_WPARAM(w);
+        MiniScope sc; ZoomAt(d > 0 ? 1.2 : 1 / 1.2, p.x, p.y); InvalidateRect(h, nullptr, FALSE); return 0; }
+    case WM_RBUTTONUP: { POINT s{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ClientToScreen(h, &s); ShowMiniMenu(s.x, s.y); return 0; }
+    case WM_KEYDOWN: {
+        if (w == VK_NUMPAD0) { SetMiniMode(false); return 0; }
+        { MiniScope sc; if (HandleNumpad(w)) { SaveSettings(); InvalidateRect(h, nullptr, FALSE); return 0; } }
+        return 0; }
+    case WM_CLOSE: SetMiniMode(false); return 0;   // closing the Mini-Map never closes the main map
+    }
+    return DefWindowProcW(h, msg, w, l);
 }
 static void ToggleFullscreen() {
     if (!g_hwnd) return;
@@ -1301,8 +1482,7 @@ static void ToggleFullscreen() {
 }
 static void ResetWindowPosition() {
     RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    if (g_miniMode) SetWindowPos(g_hwnd, nullptr, wa.right - g_set.miniW - S(24), wa.bottom - g_set.miniH - S(24), g_set.miniW, g_set.miniH, SWP_NOZORDER | SWP_NOACTIVATE);
-    else SetWindowPos(g_hwnd, nullptr, wa.left + S(60), wa.top + S(60), 760, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_hwnd, nullptr, wa.left + S(60), wa.top + S(60), 760, 600, SWP_NOZORDER | SWP_NOACTIVATE);
     FitMap(); SetStatus(L"Window position reset.");
 }
 static void ZoomCenter(double f) { RECT m = MapRect(); ZoomAt(f, (m.left + m.right) / 2, (m.top + m.bottom) / 2); }
@@ -1339,7 +1519,7 @@ static void ShowMapControlMenu(int x, int y) {
     HMENU m = CreatePopupMenu(), mo = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | (g_set.numpad ? MF_CHECKED : 0), IDM_NUMPAD, L"Numpad controls (while this window has focus)");
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Num+ / Num- zoom    Num8/2/4/6 pan    Num5 center");
-    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Num0 Mini mode    Num7 / Num1 marker size");
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Num0 floating Mini-Map    Num7 / Num1 marker size");
     AppendMenuW(m, MF_STRING | (g_set.hotkeys ? MF_CHECKED : 0), IDM_HOTKEYS, L"Global hotkeys (Ctrl+Alt+...)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_set.follow ? MF_CHECKED : 0), IDM_FOLLOW, L"Follow me (keep centered)");
@@ -1352,6 +1532,8 @@ static void ShowMapControlMenu(int x, int y) {
     for (int i = 0; i < 5; i++) AppendMenuW(mo, MF_STRING | (g_set.miniCtrlScale == cs[i] ? MF_CHECKED : 0), IDM_MINICTRL_SIZE + i, Fmt(L"%d%%", cs[i]).c_str());
     AppendMenuW(m, MF_POPUP, (UINT_PTR)mo, Fmt(L"Mini controls size: %d%%", g_set.miniCtrlScale).c_str());
     AppendMenuW(m, MF_STRING | (g_set.miniFollow ? MF_CHECKED : 0), IDM_MINIFOLLOW, L"Mini-Map follows me");
+    AppendMenuW(m, MF_STRING | (g_set.miniTopmost ? MF_CHECKED : 0), IDM_MINI_TOPMOST, L"Mini-Map always on top");
+    AppendMenuW(m, MF_STRING | (g_set.miniClickThrough ? MF_CHECKED : 0), IDM_MINI_LOCK, L"Mini-Map click-through lock");
     HMENU mop = CreatePopupMenu();
     for (int v : {100, 90, 80, 70, 60, 45, 30}) AppendMenuW(mop, MF_STRING | (g_set.miniOpacity == v ? MF_CHECKED : 0), IDM_MINI_OP0 + v, Fmt(L"%d%%", v).c_str());
     AppendMenuW(m, MF_POPUP, (UINT_PTR)mop, L"Mini-Map opacity");
@@ -1362,14 +1544,15 @@ static void ShowMapControlMenu(int x, int y) {
 }
 static void ShowMiniMenu(int x, int y) {
     HMENU m = CreatePopupMenu(), mop = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_MINI, L"Back to Full Map\tNum0");
+    AppendMenuW(m, MF_STRING, IDM_MINI, L"Close floating Mini-Map\tNum0");
     AppendMenuW(m, MF_STRING | (g_set.miniFollow ? MF_CHECKED : 0), IDM_MINIFOLLOW, L"Follow me");
     AppendMenuW(m, MF_STRING, IDM_CENTER, L"Center on me\tNum5");
     for (int v : {100, 90, 80, 70, 60, 45, 30}) AppendMenuW(mop, MF_STRING | (g_set.miniOpacity == v ? MF_CHECKED : 0), IDM_MINI_OP0 + v, Fmt(L"%d%%", v).c_str());
     AppendMenuW(m, MF_POPUP, (UINT_PTR)mop, L"Mini-Map opacity");
     AppendMenuW(m, MF_STRING | (g_set.miniControls ? MF_CHECKED : 0), IDM_MINICTRL, L"Compact controls");
+    AppendMenuW(m, MF_STRING | (g_set.miniTopmost ? MF_CHECKED : 0), IDM_MINI_TOPMOST, L"Mini-Map always on top");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g_set.clickThrough ? MF_CHECKED : 0), IDM_CLICK, L"Click-through lock");
+    AppendMenuW(m, MF_STRING | (g_set.miniClickThrough ? MF_CHECKED : 0), IDM_MINI_LOCK, L"Mini-Map click-through lock");
     AppendMenuW(m, MF_STRING, IDM_PACK, L"Pack room...");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"Exit");
     TrackPopupMenu(m, TPM_RIGHTBUTTON, x, y, 0, g_hwnd, nullptr);
@@ -1414,11 +1597,13 @@ static void HandleCommand(int id) {
     case IDM_CTX_TARGET + 50: g_targetType = 0; break;
     case IDM_CTX_PIN_HERE: if (g_hasPos) PinDialogAt(PK_CUSTOM, g_px, g_py); break;
     case IDM_CTX_COPY: CopyText(Fmt(L"%.1f, %.1f, 0", (double)g_ctxWorldPt.x, (double)g_ctxWorldPt.y)); SetStatus(L"Coordinates copied."); break;
-    case IDM_MINI: SetMiniMode(!g_miniMode); return;
+    case IDM_MINI: SetMiniMode(!g_miniOpen); return;
     case IDM_QUESTS: g_showQuests = !g_showQuests; g_showLayers = false; break;
     case IDM_NUMPAD: g_set.numpad = !g_set.numpad; SetStatus(g_set.numpad ? L"Numpad controls ON (work while this window has focus)." : L"Numpad controls OFF."); break;
     case IDM_MINICTRL: g_set.miniControls = !g_set.miniControls; break;
-    case IDM_MINIFOLLOW: g_set.miniFollow = !g_set.miniFollow; if (g_miniMode && g_set.miniFollow && g_hasPos) CenterOnPlayer(); break;
+    case IDM_MINIFOLLOW: g_set.miniFollow = !g_set.miniFollow; break;
+    case IDM_MINI_TOPMOST: g_set.miniTopmost = !g_set.miniTopmost; ApplyMiniStyles(); break;
+    case IDM_MINI_LOCK: g_set.miniClickThrough = !g_set.miniClickThrough; ApplyMiniStyles(); SetStatus(g_set.miniClickThrough ? L"Mini-Map click-through ON: mouse goes through the Mini-Map. Use Map Control to unlock." : L"Mini-Map click-through OFF.", 6000); break;
     case IDM_FULLSCREEN: ToggleFullscreen(); break;
     case IDM_RESETPOS: ResetWindowPosition(); break;
     case IDM_LP_POI: g_set.showLocations = !g_set.showLocations; break;
@@ -1448,8 +1633,8 @@ static void HandleCommand(int id) {
     case IDM_MK_N_DN: g_set.sizePin = StepPct(g_set.sizePin, -1, 40, 300); break;
     case IDM_MK_RESET: g_set.sizePlayer = g_set.sizePack = g_set.sizePoi = g_set.sizePin = 100; g_set.markerTrack = false; break;
     default:
-        if (id >= IDM_OPACITY_BASE + 30 && id <= IDM_OPACITY_BASE + 100) { int v = id - IDM_OPACITY_BASE; if (g_miniMode) g_set.miniOpacity = v; else g_set.opacity = v; ApplyOpacity(); }
-        else if (id >= IDM_MINI_OP0 + 30 && id <= IDM_MINI_OP0 + 100) { g_set.miniOpacity = id - IDM_MINI_OP0; ApplyOpacity(); }
+        if (id >= IDM_OPACITY_BASE + 30 && id <= IDM_OPACITY_BASE + 100) { g_set.opacity = id - IDM_OPACITY_BASE; ApplyOpacity(); }
+        else if (id >= IDM_MINI_OP0 + 30 && id <= IDM_MINI_OP0 + 100) { g_set.miniOpacity = id - IDM_MINI_OP0; ApplyMiniOpacity(); }
         else if (id >= IDM_MINICTRL_SIZE && id < IDM_MINICTRL_SIZE + 5) { const int cs[5] = {100, 130, 160, 200, 80}; g_set.miniCtrlScale = cs[id - IDM_MINICTRL_SIZE]; }
         else if (id >= 900 && id < 900 + 6) { int i = id - 900; while ((int)g_set.goals.size() < 6) g_set.goals += L'0'; g_set.goals[i] = g_set.goals[i] == L'1' ? L'0' : L'1'; }
         else if (id >= IDM_MK_P0 && id < IDM_MK_N0 + 4) { const int presets[4] = {70, 100, 140, 190}; int grp = (id - IDM_MK_P0) / 10, i = (id - IDM_MK_P0) % 10;
@@ -1465,12 +1650,12 @@ static void FirstRun() {
     g_set.firstRunDone = true; g_showHelp = true; SaveSettings();
     if (g_map) return;
     int r = MessageBoxW(g_hwnd,
-        L"Welcome to Mini Map Quest: The Isle Edition!\n\n"
+        L"Welcome to MMQ: The Isle Edition!\n\n"
         L"Download the Gateway map image now?\n\n"
         L"The map picture comes from VulnonaMAP (vulnona.com), a fan-made map. Its artwork belongs to the game's developer, "
         L"so this app does not include it; it downloads it straight to your PC for your own personal use, just like opening the website.\n\n"
         L"Yes = download (about 2.5 MB)      No = use the built-in stylized map (works offline; you can download later from the menu)",
-        L"Mini Map Quest: The Isle Edition - first run", MB_YESNO | MB_ICONQUESTION);
+        L"MMQ: The Isle Edition - first run", MB_YESNO | MB_ICONQUESTION);
     if (r == IDYES) StartDownload();
 }
 
@@ -1483,7 +1668,7 @@ static bool HandleNumpad(WPARAM key) {
     case VK_ADD: ZoomCenter(1.25); return true;
     case VK_SUBTRACT: ZoomCenter(0.8); return true;
     case VK_NUMPAD5: CenterOnPlayer(); return true;
-    case VK_NUMPAD0: SetMiniMode(!g_miniMode); return true;
+    case VK_NUMPAD0: SetMiniMode(!g_miniOpen); return true;
     case VK_NUMPAD7: ChangeMarkerSize(-1); return true;
     case VK_NUMPAD1: ChangeMarkerSize(1); return true;
     case VK_NUMPAD8: pan(0, -1); return true;
@@ -1518,6 +1703,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 if (now - g_lastHello > 20000) { JV o = JV::Obj(); o.set("type", JV::Str("hello")); o.set("re", JV::Bool(true)); SendMsg(o, "p", false); g_lastHello = now; if (g_hasPos && now - g_lastPosSent > 15000) g_posDirty = true; }
             }
             InvalidateRect(h, nullptr, FALSE);
+            if (g_miniHwnd && IsWindowVisible(g_miniHwnd)) InvalidateRect(g_miniHwnd, nullptr, FALSE);
         }
         return 0;
     case WM_NET_IN: HandleNet(); return 0;
@@ -1528,7 +1714,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_NCHITTEST: {
         if (g_set.clickThrough) return HTTRANSPARENT;
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); RECT cr; GetClientRect(h, &cr);
-        int b = S(6); bool L = p.x < b, R = p.x >= cr.right - b, T = p.y < b, B = p.y >= cr.bottom - b;
+        int b = S(8); bool L = p.x < b, R = p.x >= cr.right - b, T = p.y < b, B = p.y >= cr.bottom - b;
         if (T && L) return HTTOPLEFT; if (T && R) return HTTOPRIGHT; if (B && L) return HTBOTTOMLEFT; if (B && R) return HTBOTTOMRIGHT;
         if (L) return HTLEFT; if (R) return HTRIGHT; if (T) return HTTOP; if (B) return HTBOTTOM;
         if (p.y < TopBarH()) { for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) return HTCLIENT; return g_fullscreen ? HTCLIENT : HTCAPTION; }
@@ -1548,7 +1734,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
         for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) {
             switch (bt.id) {
-            case B_MINI: SetMiniMode(!g_miniMode); break;
+            case B_MINI: SetMiniMode(!g_miniOpen); break;
             case B_QUESTS: g_showQuests = !g_showQuests; g_showLayers = false; break;
             case B_LAYERS: g_showLayers = !g_showLayers; g_showQuests = false; break;
             case B_MARKERS: { POINT s{bt.r.left, bt.r.top}; ClientToScreen(h, &s); ShowMarkersMenu(s.x, s.y); break; }

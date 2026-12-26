@@ -1,7 +1,7 @@
-# Mini Map Quest: The Isle Edition
+# MMQ: The Isle Edition
 
 **A free map companion and encrypted pack tracker for *The Isle* (Evrima).**
-Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.1.
+Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.2.
 
 One small Windows program (MiniMapQuest_TheIsle.exe, about 0.8 MB). Nothing to install, no account, no ads, no payment.
 It does not start with Windows, and it does not touch your audio.
@@ -77,10 +77,20 @@ Other text you copy (chat, links, notes) is ignored.
 | Whole map | Menu, *Show whole map*, or double-click the title bar |
 | All settings | **Menu** button (opacity, layers, click-through, hotkeys, maps, ETA speed) |
 | Help | **?** button or F1 |
-| Mini-Map mode | Gold **Mini** button (top right) or Num0. Compact corner map that follows you. |
+| Floating Mini-Map | Gold **Mini** button (top right) or Num0. Opens a separate Mini-Map window. The main map stays open. |
 | Layers | **Layers** button (bottom left), the right-edge layer buttons, or Menu > Map layers |
 | Marker sizes | **Markers** button (bottom bar): S / M / L / XL or +/-10% for player, packmates, POIs and pins |
-| Quests & Survival Goals | **Quests** tab (top bar) - placeholder for future Isle objectives |
+| Quests & Survival Goals | **Quests** button (bottom bar) - placeholder for future Isle objectives |
+
+## Version 1.2: separate floating Mini-Map
+
+- **Name in the app:** MMQ: The Isle Edition. The program file is still `MiniMapQuest_TheIsle.exe`.
+- **Floating Mini-Map:** Mini or Num0 opens a separate Mini-Map window. The main map stays open and keeps its size and position. Mini again, or the Mini-Map close button, closes only the Mini-Map.
+- The floating Mini-Map can be resized by dragging any edge or corner, zoomed with the mouse wheel, and moved by its title bar. It remembers its own position, size, zoom, opacity, always-on-top and click-through lock (`mini_x`, `mini_y`, `mini_w`, `mini_h`, `mini_zoom`, `mini_opacity`, `mini_topmost`, `mini_click_through`). Compact controls are on by default at 130%.
+- If a saved Mini-Map rectangle hangs off a monitor, it is moved fully back onto that monitor so every edge can be grabbed.
+- **Top-right buttons:** gold **Mini**, **?**, full screen, minimize, close. The full-screen button uses the Tarkov MMQ square icon, and a restore icon while full screen is on.
+- **Bottom bar:** Layers, **Quests**, Pack, Map Control, Zoom, Markers, Center, Follow, Trail, Roster, Lock, Menu. **Demo** stays, alone at the far right end of the bottom bar.
+- **Spawns:** refreshed from VulnonaMAP Gateway_v0.21.7 data (1171 AI food spawns: 640 animal, 233 plant, 298 mineral). Coordinates use the same world X, world Y order as the POIs. Land animals and salt rocks no longer plot in the open ocean. A few aquatic or lagoon points (crab, turtle, frog, clam rock, gastrolith, and a few coastal plants) can still sit in shallow water.
 
 ## Version 1.1: Mini Map Quest family look
 

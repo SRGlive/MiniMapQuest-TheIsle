@@ -4,8 +4,8 @@
 101 RCDATA "gateway_calibration.json"
 102 RCDATA "gateway_pois.json"
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -13,13 +13,13 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "Mini Map Quest"
+      VALUE "CompanyName", "MMQ: The Isle Edition"
       VALUE "FileDescription", "Mini Map Quest: The Isle Edition"
-      VALUE "FileVersion", "1.1.0"
+      VALUE "FileVersion", "1.2.0"
       VALUE "InternalName", "MiniMapQuest_TheIsle"
       VALUE "OriginalFilename", "MiniMapQuest_TheIsle.exe"
       VALUE "ProductName", "Mini Map Quest: The Isle Edition"
-      VALUE "ProductVersion", "1.1.0"
+      VALUE "ProductVersion", "1.2.0"
       VALUE "LegalCopyright", "Free to share. Not affiliated with Afterthought LLC."
     END
   END
