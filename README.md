@@ -84,6 +84,20 @@ Other text you copy (chat, links, notes) is ignored.
 | Marker sizes | **Markers** button (bottom bar): S / M / L / XL or +/-10% for player, packmates, POIs and pins |
 | Quests & Survival Goals | **Quests** button (bottom bar) - placeholder for future Isle objectives |
 
+## Version 0.1.3: Map Style switcher and playtester fixes
+
+- **Map Style** (bottom bar **Map: Detailed / Light / Dark** button cycles; or **Menu > Map Style**). Switching is instant, needs no restart, and keeps your zoom, pan, pins, trails and overlays. The choice is saved as `map_style` in the INI.
+  - **VulnonaMAP (Detailed)**: the existing detailed Gateway basemap plus its water overlay.
+  - **IsleMaps Light (Clean)**: the clean simplified terrain map from IsleMaps (smooth green terrain, clear rock outcrops, no tree-canopy speckle), with the IsleMaps water layer.
+  - **IsleMaps Dark (Night)**: the same clean terrain in a dark, low-glare style.
+  - Each style uses its own calibration, so your position, pack markers, trails, POIs, water and zones stay aligned. IsleMaps covers a slightly larger frame (world X -618,000 to 616,000 cm, world Y -560,000 to 674,000 cm, 2500 x 2500) than VulnonaMAP.
+  - Map pictures are **not included**. Each style downloads once, only when you choose it, into `maps\` next to the exe (`gateway_basemap.webp`, `gateway_water.webp`, `islemaps_light.png`, `islemaps_dark.png`, `islemaps_water.png`) and then works offline.
+  - If a custom map image was loaded, choosing a Map Style returns to the Gateway styles, so switching never gets stuck.
+- **Sanctuary and Migration zones** are drawn with stronger fill and a dark outline plus bright border. **Menu > Zone Opacity** sets 0% to 200% (`zone_opacity`).
+- **Your marker** is a bold gold chevron with a dark outline and light halo, plus a readable name pill. **Packmates** get distinct colours: Red, Purple, Cyan, Yellow, Orange, Lime, Pink, White. The colour name is shown in the pack roster next to the colour dot.
+- **Primary vs secondary regions**: major regions (Delta, Highland, South Plains, Swamps, Water Access, North Plains, Port, ...) stay visible at every zoom. Secondary sub-regions and landmarks (sites, gates, tunnels, bridges, ...) appear automatically when you zoom in. **Menu > Secondary Regions** or the Layers panel sets Auto / On / Off (`secondary_regions`).
+- **Food / AI spawns**: new **Food** button on the bottom bar, and the right-edge button is labelled Food. Spawn labels are larger, bold, and on a dark pill, and keep a readable size even when zoomed out.
+
 ## Version 1.2: separate floating Mini-Map
 
 - **Name in the app:** MMQ: The Isle Edition. The program file is still `MiniMapQuest_TheIsle.exe`.
@@ -147,6 +161,7 @@ Community servers can have their own rules about third-party tools, so check the
 - The Gateway **basemap picture** is from VulnonaMAP (fan-made by Coco.N). Its artwork belongs to the game developer (Afterthought LLC), and redistribution is not permitted.
   So **no map picture is included** in this project or release. The app downloads it directly from vulnona.com to your own PC, for your personal use, only if you ask.
   It is saved as maps\gateway_basemap.webp next to the exe.
+- The **IsleMaps Light** and **IsleMaps Dark** Gateway maps are created by **Pont & Emeara** (https://www.islemaps.com/). They are also **not included** in this project or release; the app downloads them from islemaps.com to your own PC, for your personal use, the first time you choose that style.
 - The **built-in stylized map** is drawn by the app (ocean, coordinate grid, zones and place names), so it works offline and before any download.
 - Place names, zone outlines (`maps\gateway_pois.json`, Gateway v0.21 snapshot), and AI food spawn coordinates (`maps\gateway_spawns.json`, Gateway v0.21.7 snapshot) are factual coordinates from VulnonaMAP, included with attribution.
 - **Calibration** (maps\gateway_calibration.json): world X −607,000 … 509,000 cm, world Y −505,000 … 607,000 cm, axes swapped (image horizontal = world Y, image vertical = world X), reference image 7800 × 7817.
@@ -199,6 +214,7 @@ Questions, bug reports, setup help and updates for MMQ: The Isle Edition: join t
 
 - Mini Map Quest design and encrypted multiplayer design: Richard George (SRGlive).
 - Map data and basemap: [VulnonaMAP](https://vulnona.com/game/map/) by **Coco.N** ([Coco's Dev Room Discord](https://discord.gg/NuqdEub) · [Buy Me a Coffee](https://buymeacoffee.com/CocoN))
+- Clean Light and Dark Gateway maps: **IsleMaps**, created by **Pont & Emeara** (https://www.islemaps.com/).
 - WebP decoding: libwebp, Copyright Google Inc., BSD license (see THIRD_PARTY_NOTICES.md).
 - App code: MIT License (see LICENSE).
 

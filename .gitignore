@@ -8,3 +8,7 @@ dist_release/
 third_party/obj/
 tests/results/
 selftest/
+
+# IsleMaps clean basemaps are downloaded on demand, never redistributed
+maps/islemaps_*
+res/app_res.o

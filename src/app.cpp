@@ -32,7 +32,7 @@ using namespace isle;
 using namespace Gdiplus;
 
 static const wchar_t* APP_TITLE = L"MMQ: The Isle Edition";
-static const wchar_t* APP_VER = L"1.2";
+static const wchar_t* APP_VER = L"0.1.3";
 
 // ---------------------------------------------------------------- utilities
 static std::wstring ExeDir() { wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); std::wstring s = b; size_t p = s.find_last_of(L"\\/"); return s.substr(0, p); }
@@ -75,7 +75,8 @@ struct Peer {
     std::wstring id, name, dino, stage; int col = 0; double x = 0, y = 0, z = 0, heading = -1; bool hasPos = false;
     ULONGLONG seen = 0, posSeen = 0; long seq = 0; bool sim = false; std::vector<std::pair<double, double>> trail;
 };
-static Color PEERCOL[8] = {Color(255, 255, 120, 200), Color(255, 120, 200, 255), Color(255, 255, 230, 90), Color(255, 140, 255, 140), Color(255, 255, 160, 80), Color(255, 190, 150, 255), Color(255, 90, 240, 230), Color(255, 255, 255, 255)};
+static Color PEERCOL[8] = {Color(255, 255, 64, 64), Color(255, 186, 104, 255), Color(255, 0, 229, 255), Color(255, 255, 235, 59), Color(255, 255, 145, 0), Color(255, 118, 255, 3), Color(255, 255, 64, 190), Color(255, 255, 255, 255)};
+static const wchar_t* PEERCOLNAME[8] = {L"Red", L"Purple", L"Cyan", L"Yellow", L"Orange", L"Lime", L"Pink", L"White"};
 
 struct TrailPt { double x, y; ULONGLONG t; };
 
@@ -106,6 +107,10 @@ struct Settings {
     bool showSpawns = false;
     bool rightStrip = true;
     std::wstring goals;                                        // Quests & Survival Goals checklist "0110..."
+    // ---- v0.1.3 ----
+    int mapStyle = 0;                                          // 0 = VulnonaMAP Detailed, 1 = IsleMaps Light (clean), 2 = IsleMaps Dark (night)
+    int zoneOpacity = 100;                                     // Migration / Sanctuary zone opacity percent (0..200)
+    int secondaryRegions = 0;                                  // 0 = Auto (reveal when zoomed in), 1 = On, 2 = Off
 };
 
 static HWND g_hwnd = nullptr;
@@ -201,6 +206,9 @@ static void LoadSettings() {
     s.spawnAnimal = IniInt(L"spawn_animals", 1) != 0; s.spawnPlant = IniInt(L"spawn_plants", 1) != 0; s.spawnMineral = IniInt(L"spawn_minerals", 0) != 0;
     s.rightStrip = IniInt(L"right_layer_strip", 1) != 0;
     s.goals = IniStr(L"survival_goals", L"");
+    { std::wstring ms = IniStr(L"map_style", L"detailed"); s.mapStyle = (ms == L"light" || ms == L"islemaps_light" || ms == L"simple") ? 1 : (ms == L"dark" || ms == L"islemaps_dark") ? 2 : 0; }
+    s.zoneOpacity = std::clamp(IniInt(L"zone_opacity", 100), 0, 200);
+    { std::wstring sr = IniStr(L"secondary_regions", L"auto"); s.secondaryRegions = sr == L"on" ? 1 : sr == L"off" ? 2 : 0; }
 }
 static void SaveSettings() {
     Settings& s = g_set;
@@ -228,6 +236,9 @@ static void SaveSettings() {
     IniSet(L"layer_pins", s.showPins ? L"1" : L"0"); IniSet(L"layer_packmates", s.showPack ? L"1" : L"0"); IniSet(L"layer_spawns", s.showSpawns ? L"1" : L"0");
     IniSet(L"spawn_animals", s.spawnAnimal ? L"1" : L"0"); IniSet(L"spawn_plants", s.spawnPlant ? L"1" : L"0"); IniSet(L"spawn_minerals", s.spawnMineral ? L"1" : L"0");
     IniSet(L"right_layer_strip", s.rightStrip ? L"1" : L"0"); IniSet(L"survival_goals", s.goals);
+    IniSet(L"map_style", s.mapStyle == 1 ? L"light" : s.mapStyle == 2 ? L"dark" : L"detailed");
+    IniSet(L"zone_opacity", std::to_wstring(s.zoneOpacity));
+    IniSet(L"secondary_regions", s.secondaryRegions == 1 ? L"on" : s.secondaryRegions == 2 ? L"off" : L"auto");
 }
 
 // ---------------------------------------------------------------- pins persistence
@@ -269,16 +280,44 @@ static std::string LoadResourceBytes(int id) {
 
 static std::wstring DownloadedMapPath() { return g_dataDir + L"\\maps\\gateway_basemap.webp"; }
 static std::wstring DownloadedWaterPath() { return g_dataDir + L"\\maps\\gateway_water.webp"; }
+static std::wstring IsleLightPath() { return g_dataDir + L"\\maps\\islemaps_light.png"; }
+static std::wstring IsleDarkPath() { return g_dataDir + L"\\maps\\islemaps_dark.png"; }
+static std::wstring IsleWaterPath() { return g_dataDir + L"\\maps\\islemaps_water.png"; }
+
+// v0.1.3 map styles. IsleMaps images are 2500x2500 and cover a slightly larger frame than VulnonaMAP.
+// IsleMaps (leaflet imageOverlay bounds [[-616,-560],[618,674]], game latitude = -leaflet lat):
+//   world X -618,000 (top) .. 616,000 (bottom), world Y -560,000 (left) .. 674,000 (right).
+static Bitmap* g_isleLight = nullptr; static Bitmap* g_isleDark = nullptr; static Bitmap* g_isleWater = nullptr;
+static const wchar_t* STYLE_NAME[3] = {L"Detailed", L"Light", L"Dark"};
+static const wchar_t* STYLE_LONG[3] = {L"VulnonaMAP (Detailed)", L"IsleMaps Light (Clean)", L"IsleMaps Dark (Night)"};
+static const double ISLE_MIN_X = -618000.0, ISLE_MAX_X = 616000.0, ISLE_MIN_Y = -560000.0, ISLE_MAX_Y = 674000.0;
+static Bitmap* LoadBitmapIfExists(const std::wstring& p) { if (!FileExists(p)) return nullptr; Bitmap* b = LoadBitmapFile(p); if (b && (b->GetWidth() < 100 || b->GetLastStatus() != Ok)) { delete b; return nullptr; } return b; }
+static bool g_customActive = false;
 
 static void LoadMapImage() {
     delete g_map; g_map = nullptr; delete g_water; g_water = nullptr;
-    if (!g_set.mapImage.empty() && FileExists(g_set.mapImage)) { g_map = LoadBitmapFile(g_set.mapImage); if (g_map) { g_mapSource = L"custom map"; return; } }
+    delete g_isleLight; g_isleLight = nullptr; delete g_isleDark; g_isleDark = nullptr; delete g_isleWater; g_isleWater = nullptr;
+    g_customActive = false;
+    if (!g_set.mapImage.empty() && FileExists(g_set.mapImage)) { g_map = LoadBitmapFile(g_set.mapImage); if (g_map) { g_mapSource = L"custom map"; g_customActive = true; return; } }
     for (const wchar_t* n : {L"\\maps\\gateway_basemap.webp", L"\\maps\\gateway_basemap.png", L"\\maps\\gateway_basemap.jpg", L"\\maps\\gateway.png"}) {
         std::wstring p = g_dataDir + n; if (FileExists(p)) { g_map = LoadBitmapFile(p); if (g_map) { g_mapSource = L"Gateway (downloaded)"; break; } }
     }
-    if (g_map) { for (const wchar_t* n : {L"\\maps\\gateway_water.webp", L"\\maps\\gateway_water.png"}) { std::wstring p = g_dataDir + n; if (FileExists(p)) { g_water = LoadBitmapFile(p); if (g_water) break; } } }
+    for (const wchar_t* n : {L"\\maps\\gateway_water.webp", L"\\maps\\gateway_water.png"}) { std::wstring p = g_dataDir + n; if (FileExists(p)) { g_water = LoadBitmapFile(p); if (g_water) break; } }
+    g_isleLight = LoadBitmapIfExists(IsleLightPath());
+    g_isleDark = LoadBitmapIfExists(IsleDarkPath());
+    g_isleWater = LoadBitmapIfExists(IsleWaterPath());
     if (!g_map) g_mapSource = L"built-in stylized map";
 }
+// Which style is actually drawn (falls back to another downloaded style, then the built-in map, if the chosen one is not cached yet)
+static int EffectiveStyle() {
+    if (g_customActive) return -1;
+    int st = std::clamp(g_set.mapStyle, 0, 2);
+    auto have = [&](int k) { return k == 0 ? g_map != nullptr : k == 1 ? g_isleLight != nullptr : g_isleDark != nullptr; };
+    if (have(st)) return st;
+    for (int k = 0; k < 3; k++) if (have(k)) return k;
+    return -2;   // nothing downloaded: built-in stylized map
+}
+static bool StyleCached(int k) { return k == 0 ? (g_map != nullptr && !g_customActive) : k == 1 ? g_isleLight != nullptr : g_isleDark != nullptr; }
 static void LoadMapData() {
     std::string cal = ReadFileBytes(g_dataDir + L"\\maps\\gateway_calibration.json");
     if (!g_set.mapCal.empty() && FileExists(g_set.mapCal)) cal = ReadFileBytes(g_set.mapCal);
@@ -291,23 +330,67 @@ static void LoadMapData() {
     LoadMapImage();
 }
 
+static void StartStyleDownload(int style);
+static bool g_downloading;
+// ---------------------------------------------------------------- v0.1.3 map style switching
+static void SetMapStyle(int style) {
+    style = std::clamp(style, 0, 2);
+    bool wasCustom = !g_set.mapImage.empty();
+    g_set.mapStyle = style;
+    if (wasCustom) {   // a custom map image would otherwise hide every style switch
+        g_set.mapImage.clear(); g_set.mapCal.clear(); LoadMapData();
+    }
+    SaveSettings();
+    if (StyleCached(style)) {
+        SetStatus(Fmt(L"Map style: %ls", STYLE_LONG[style]), 4000);
+        if (style > 0 && !g_isleWater && !g_downloading) StartStyleDownload(style);   // fetch the matching IsleMaps water layer once
+    } else {
+        StartStyleDownload(style);
+    }
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_miniHwnd && IsWindowVisible(g_miniHwnd)) InvalidateRect(g_miniHwnd, nullptr, FALSE);
+}
+
 // ---------------------------------------------------------------- download thread
-struct DlResult { bool ok = false; std::wstring msg; };
-static DWORD WINAPI DownloadThread(LPVOID) {
-    DlResult* r = new DlResult();
+struct DlResult { bool ok = false; std::wstring msg; int style = 0; };
+static bool FetchImageTo(const std::wstring& url, const std::wstring& path, size_t minBytes, std::wstring& err, int& st, int* w = nullptr, int* h = nullptr) {
+    Bytes img; st = HttpsGet(url, img, err);
+    if (st != 200 || img.size() < minBytes) { if (st == 200) err = L"unexpected file size"; return false; }
+    Bitmap* b = BitmapFromMemory(img.data(), img.size());
+    bool ok = b && b->GetWidth() > 100;
+    if (ok) { if (w) *w = (int)b->GetWidth(); if (h) *h = (int)b->GetHeight(); WriteFileBytes(path, img.data(), img.size()); }
+    else err = L"downloaded file could not be decoded as an image";
+    delete b; return ok;
+}
+static DWORD WINAPI DownloadThread(LPVOID param) {
+    DlResult* r = new DlResult(); r->style = (int)(INT_PTR)param;
     CreateDirectoryW((g_dataDir + L"\\maps").c_str(), nullptr);
-    Bytes img; std::wstring err; int st = HttpsGet(g_cal.basemapUrl, img, err);
-    if (st == 200 && img.size() > 50000) {
-        Bitmap* b = BitmapFromMemory(img.data(), img.size());
-        if (b && b->GetWidth() > 100) { WriteFileBytes(DownloadedMapPath(), img.data(), img.size()); r->ok = true; r->msg = Fmt(L"Gateway basemap downloaded (%dx%d).", (int)b->GetWidth(), (int)b->GetHeight()); }
-        else r->msg = L"Downloaded file could not be decoded as an image.";
-        delete b;
-        if (r->ok && !g_cal.waterUrl.empty()) { Bytes w; std::wstring e2; if (HttpsGet(g_cal.waterUrl, w, e2) == 200 && w.size() > 1000) WriteFileBytes(DownloadedWaterPath(), w.data(), w.size()); }
-    } else r->msg = st ? Fmt(L"Download failed (HTTP %d). ", st) + err : L"Download failed: " + (err.empty() ? L"no connection" : err);
+    std::wstring err; int st = 0;
+    if (r->style == 0) {
+        int w = 0, h = 0;
+        if (g_cal.basemapUrl.empty()) r->msg = L"No basemap URL in the calibration file.";
+        else if (FetchImageTo(g_cal.basemapUrl, DownloadedMapPath(), 50000, err, st, &w, &h)) {
+            r->ok = true; r->msg = Fmt(L"VulnonaMAP Detailed basemap downloaded (%dx%d).", w, h);
+            if (!g_cal.waterUrl.empty()) { std::wstring e2; int s2 = 0; FetchImageTo(g_cal.waterUrl, DownloadedWaterPath(), 1000, e2, s2); }
+        } else r->msg = st ? Fmt(L"Download failed (HTTP %d). ", st) + err : L"Download failed: " + (err.empty() ? L"no connection" : err);
+    } else {
+        const wchar_t* url = r->style == 1 ? L"https://www.islemaps.com/map/map-light.png" : L"https://www.islemaps.com/map/map-dark.png";
+        int w = 0, h = 0;
+        if (FetchImageTo(url, r->style == 1 ? IsleLightPath() : IsleDarkPath(), 50000, err, st, &w, &h)) {
+            r->ok = true; r->msg = Fmt(L"%ls basemap downloaded from IsleMaps (%dx%d).", STYLE_LONG[r->style], w, h);
+            if (!FileExists(IsleWaterPath())) { std::wstring e2; int s2 = 0; FetchImageTo(L"https://www.islemaps.com/layers/water.png", IsleWaterPath(), 1000, e2, s2); }
+        } else r->msg = st ? Fmt(L"IsleMaps download failed (HTTP %d). ", st) + err : L"IsleMaps download failed: " + (err.empty() ? L"no connection" : err);
+    }
     PostMessageW(g_hwnd, WM_DL_DONE, 0, (LPARAM)r);
     return 0; }
-static bool g_downloading = false;
-static void StartDownload() { if (g_downloading) return; if (g_cal.basemapUrl.empty()) { SetStatus(L"No basemap URL in the calibration file."); return; } g_downloading = true; SetStatus(L"Downloading the Gateway map from VulnonaMAP...", 60000); CloseHandle(CreateThread(nullptr, 0, DownloadThread, nullptr, 0, nullptr)); }
+static int g_dlQueued = -1;     // style requested while another download was running
+static void StartStyleDownload(int style) {
+    if (g_downloading) { g_dlQueued = style; return; }
+    g_downloading = true;
+    SetStatus(style == 0 ? L"Downloading the Gateway map from VulnonaMAP..." : Fmt(L"Downloading %ls from IsleMaps (islemaps.com)...", STYLE_LONG[style]), 60000);
+    CloseHandle(CreateThread(nullptr, 0, DownloadThread, (LPVOID)(INT_PTR)style, 0, nullptr));
+}
+static void StartDownload() { StartStyleDownload(0); }
 
 // ---------------------------------------------------------------- coordinates -> screen
 static float g_dpiEarly = 1.0f;
@@ -603,7 +686,8 @@ enum {
     IDM_LP_POIBIG, IDM_LP_POISMALL, IDM_LP_STRIP,
     IDM_MK_FIXED = 740, IDM_MK_TRACK, IDM_MK_P_UP, IDM_MK_P_DN, IDM_MK_M_UP, IDM_MK_M_DN, IDM_MK_I_UP, IDM_MK_I_DN, IDM_MK_N_UP, IDM_MK_N_DN, IDM_MK_RESET,
     IDM_MK_P0 = 760, IDM_MK_M0 = 770, IDM_MK_I0 = 780, IDM_MK_N0 = 790,
-    IDM_MINI = 810, IDM_QUESTS, IDM_NUMPAD, IDM_MINICTRL, IDM_MINIFOLLOW, IDM_MINICTRL_SIZE, IDM_MINI_OP0 = 830, IDM_FULLSCREEN, IDM_RESETPOS, IDM_MINI_TOPMOST, IDM_MINI_LOCK
+    IDM_MINI = 810, IDM_QUESTS, IDM_NUMPAD, IDM_MINICTRL, IDM_MINIFOLLOW, IDM_MINICTRL_SIZE, IDM_MINI_OP0 = 830, IDM_FULLSCREEN, IDM_RESETPOS, IDM_MINI_TOPMOST, IDM_MINI_LOCK,
+    IDM_STYLE_0 = 860, IDM_STYLE_1, IDM_STYLE_2, IDM_STYLE_CYCLE, IDM_SEC_AUTO, IDM_SEC_ON, IDM_SEC_OFF, IDM_SEC_CYCLE, IDM_ZONE_OP0 = 880
 };
 
 // ---------------------------------------------------------------- menus
@@ -653,6 +737,30 @@ static void ShowMainMenu(int x, int y) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sp, L"ETA travel speed");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_PASTE, L"Read position from clipboard now");
+    {
+        HMENU ms = CreatePopupMenu();
+        int eff = EffectiveStyle();
+        for (int k = 0; k < 3; k++) {
+            std::wstring lab = k == 0 ? L"VulnonaMAP (Detailed)" : k == 1 ? L"IsleMaps Light (Clean, simplified terrain)" : L"IsleMaps Dark (Night)";
+            if (!StyleCached(k)) lab += L"  - download on first use";
+            else if (eff != k && g_set.mapStyle == k) lab += L"  (not cached)";
+            AppendMenuW(ms, MF_STRING | (g_set.mapStyle == k && g_set.mapImage.empty() ? MF_CHECKED : 0), IDM_STYLE_0 + k, lab.c_str());
+        }
+        AppendMenuW(ms, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(ms, MF_STRING, IDM_STYLE_CYCLE, L"Next map style (cycle)");
+        int cur = std::clamp(g_set.mapStyle, 0, 2);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)ms, (std::wstring(L"Map Style: ") + (g_set.mapImage.empty() ? STYLE_LONG[cur] : L"Custom map")).c_str());
+        HMENU zo = CreatePopupMenu();
+        for (int v : {0, 40, 70, 100, 130, 160, 200}) AppendMenuW(zo, MF_STRING | (g_set.zoneOpacity == v ? MF_CHECKED : 0), IDM_ZONE_OP0 + v, v == 0 ? L"Hidden (0%)" : v == 100 ? L"100% (default, high contrast)" : Fmt(L"%d%%", v).c_str());
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)zo, Fmt(L"Zone Opacity (sanctuaries / migration): %d%%", g_set.zoneOpacity).c_str());
+        HMENU sr = CreatePopupMenu();
+        AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 0 ? MF_CHECKED : 0), IDM_SEC_AUTO, L"Auto (show when zoomed in)");
+        AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 1 ? MF_CHECKED : 0), IDM_SEC_ON, L"On (always show)");
+        AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 2 ? MF_CHECKED : 0), IDM_SEC_OFF, L"Off (primary regions only)");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sr, (std::wstring(L"Secondary Regions: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto")).c_str());
+        AppendMenuW(m, MF_STRING | (g_set.showSpawns ? MF_CHECKED : 0), IDM_LP_SPAWN, L"Food / AI spawns (boar, deer, goat, plants...)");
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_DOWNLOAD, L"Download Gateway map (VulnonaMAP)...");
     AppendMenuW(m, MF_STRING, IDM_CUSTOM, L"Load custom map image + calibration...");
     AppendMenuW(m, MF_STRING, IDM_RESETMAP, L"Use Gateway map");
@@ -737,7 +845,8 @@ static void DrawFallbackMap(Graphics& g, RECT m) {
 }
 static void DrawGrid(Graphics& g, RECT m) {
     // grid every 100,000 cm (= 1 km) in world space, labeled in Vulnona-style thousands
-    Pen gp(g_map ? Color(70, 255, 255, 255) : Color(90, 120, 170, 200), 1.0f);
+    int gs = EffectiveStyle();
+    Pen gp(gs == 1 ? Color(120, 20, 24, 20) : gs >= 0 || g_map ? Color(gs == 2 ? 80 : 70, 255, 255, 255) : Color(90, 120, 170, 200), 1.0f);
     for (double wx = -600000; wx <= 500000; wx += 100000) {
         double ax, ay, bx, by; WorldToScreen(wx, -505000, ax, ay); WorldToScreen(wx, 607000, bx, by);
         g.DrawLine(&gp, (REAL)ax, (REAL)ay, (REAL)bx, (REAL)by);
@@ -758,27 +867,70 @@ static void DrawZones(Graphics& g) {
         if (sanct && !g_set.showSanct) continue; if (!sanct && !g_set.showMigr) continue;
         if (z.pts.size() < 3) continue;
         std::vector<PointF> pts; for (auto& p : z.pts) { double sx, sy; WorldToScreen(p.first, p.second, sx, sy); pts.push_back(PointF((REAL)sx, (REAL)sy)); }
-        Color c = sanct ? Color(255, 120, 220, 140) : Color(255, 190, 140, 255);
-        SolidBrush fill(Color(sanct ? 45 : 35, c.GetR(), c.GetG(), c.GetB())); Pen pen(Color(170, c.GetR(), c.GetG(), c.GetB()), 1.4f);
-        g.FillPolygon(&fill, pts.data(), (INT)pts.size()); g.DrawPolygon(&pen, pts.data(), (INT)pts.size());
-        if (g_scale > 0.11) { double sx, sy; WorldToScreen(z.cx, z.cy, sx, sy); Text(g, (sanct ? L"Sanctuary: " : L"Migration: ") + z.name, (float)sx - 30, (float)sy - 7, 9.5f, Color(230, c.GetR(), c.GetG(), c.GetB())); }
+        Color c = sanct ? Color(255, 80, 255, 120) : Color(255, 215, 120, 255);
+        double zo = std::clamp(g_set.zoneOpacity, 0, 200) / 100.0;
+        auto A = [&](double a) { return (BYTE)std::clamp(a * zo, 0.0, 255.0); };
+        SolidBrush fill(Color(A(sanct ? 80 : 72), c.GetR(), c.GetG(), c.GetB()));
+        Pen halo(Color(A(150), 0, 0, 0), 4.2f * g_dpi); Pen pen(Color(A(245), c.GetR(), c.GetG(), c.GetB()), 2.4f * g_dpi);
+        halo.SetLineJoin(LineJoinRound); pen.SetLineJoin(LineJoinRound);
+        if (zo > 0) {
+            g.FillPolygon(&fill, pts.data(), (INT)pts.size());
+            g.DrawPolygon(&halo, pts.data(), (INT)pts.size()); g.DrawPolygon(&pen, pts.data(), (INT)pts.size());
+            if (g_scale > 0.11) { double sx, sy; WorldToScreen(z.cx, z.cy, sx, sy); TextShadow(g, (sanct ? L"Sanctuary: " : L"Migration: ") + z.name, (float)sx - 30, (float)sy - 7, 10.5f, Color(A(255), c.GetR(), c.GetG(), c.GetB()), true); }
+        }
     }
 }
+// dark rounded pill behind a label: readable on any basemap
+static void DrawPillLabel(Graphics& g, const std::wstring& t, float x, float y, float px, Color text, Color border, bool bold = true) {
+    Font* f = MkFont(px, bold); RectF m = Measure(g, t, f); delete f;
+    float padx = 4 * g_dpi, pady = 1.0f * g_dpi;
+    RectF r(x, y, m.Width + padx * 2, px * g_dpi * 1.45f + pady * 2);
+    FillRound(g, r, 4 * g_dpi, Color(205, 8, 10, 14), border);
+    TextC(g, t, r, px, text, bold);
+}
+static float PillWidth(Graphics& g, const std::wstring& t, float px) { Font* f = MkFont(px, true); RectF m = Measure(g, t, f); delete f; return m.Width + 8 * g_dpi; }
+
 static void DrawSpawns(Graphics& g) {
     if (!g_set.showSpawns) return;
     float k = FI();
+    // Pass 1 draws every marker. Pass 2 draws the bold pill labels, skipping any label that would overlap one already drawn,
+    // so zoomed-out views stay readable instead of turning into a pile of overlapping text.
+    std::vector<RectF> placed;
+    RECT mr = MapRect();
+    struct Lbl { std::wstring text; float x, y, fs; Color c; };
+    std::vector<Lbl> labels;
     for (auto& sp : g_spawns) {
         bool an = sp.kind == "animal", mi = sp.kind == "mineral";
         if (an && !g_set.spawnAnimal) continue; if (mi && !g_set.spawnMineral) continue; if (!an && !mi && !g_set.spawnPlant) continue;
         double sx, sy; WorldToScreen(sp.x, sp.y, sx, sy);
         Color c = an ? Color(255, 255, 120, 90) : mi ? Color(255, 225, 225, 235) : Color(255, 150, 235, 90);
-        float r = (an ? 3.6f : 3.0f) * k;
-        SolidBrush b(c); Pen o(Color(220, 0, 0, 0), 1.0f);
+        float r = (an ? 4.6f : 3.8f) * std::max(k, 0.9f * g_dpi);
+        SolidBrush b(c); Pen o(Color(240, 0, 0, 0), 1.4f);
         if (an) { PointF t[3] = {PointF((REAL)sx, (REAL)sy - r), PointF((REAL)sx + r, (REAL)sy + r * 0.8f), PointF((REAL)sx - r, (REAL)sy + r * 0.8f)}; g.FillPolygon(&b, t, 3); g.DrawPolygon(&o, t, 3); }
         else if (mi) { g.FillRectangle(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawRectangle(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); }
         else { g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); }
-        if (g_scale > 0.45) TextShadow(g, sp.name, (float)sx + r + 2, (float)sy - 7 * k, 8.5f * std::min(k, 1.6f), Color(235, c.GetR(), c.GetG(), c.GetB()), false);
+        // v0.1.3: labels are bold, larger, on a dark pill, and never shrink below a readable screen size, even zoomed out
+        float fs = std::max(11.5f * std::min(k / g_dpi, 1.7f), 11.5f);
+        if (sx < mr.left - 40 || sx > mr.right + 40 || sy < mr.top - 40 || sy > mr.bottom + 40) continue;
+        labels.push_back({sp.name, (float)sx + r + 3, (float)sy - fs * g_dpi * 0.8f, fs, c});
     }
+    for (auto& l : labels) {
+        float w = PillWidth(g, l.text, l.fs), h = l.fs * g_dpi * 1.45f + 2 * g_dpi;
+        RectF rc(l.x, l.y, w, h);
+        bool hit = false;
+        for (auto& q : placed) if (rc.X < q.X + q.Width && rc.X + rc.Width > q.X && rc.Y < q.Y + q.Height && rc.Y + rc.Height > q.Y) { hit = true; break; }
+        if (hit) continue;
+        placed.push_back(rc);
+        DrawPillLabel(g, l.text, l.x, l.y, l.fs, Color(255, std::min(255, l.c.GetR() + 30), std::min(255, l.c.GetG() + 30), std::min(255, l.c.GetB() + 30)), Color(200, l.c.GetR(), l.c.GetG(), l.c.GetB()));
+    }
+}
+// v0.1.3: secondary = sub-regions / man-made landmarks (sites, gates, tunnels, bridges, collapsed points...). Everything else is a primary region.
+static bool IsSecondaryRegion(const std::wstring& n) {
+    auto starts = [&](const wchar_t* p) { return n.rfind(p, 0) == 0; };
+    if (starts(L"Site ") || starts(L"Gate ") || starts(L"TN.") || starts(L"Collapsed") || starts(L"Storage")) return true;
+    static const wchar_t* lm[] = {L"Dam", L"Estuary Weir", L"Highland Bridge", L"Log Bridge", L"Mad Grotto", L"Pipes", L"Pit's Antenna", L"Radio Tower"};
+    for (auto* l : lm) if (n == l) return true;
+    return false;
 }
 static void DrawPois(Graphics& g) {
     float k = FI();
@@ -793,7 +945,11 @@ static void DrawPois(Graphics& g) {
             g.DrawEllipse(&w, (REAL)sx - r + 1.2f * k, (REAL)sy - r + 1.2f * k, 2 * r - 2.4f * k, 2 * r - 2.4f * k);
             if (g_scale > 0.08) TextShadow(g, p.name, (float)sx + r + 4, (float)sy - 8 * std::min(k, 1.5f), 10.f * std::clamp(k, 0.7f, 1.8f), Color(255, 150, 215, 255));
         } else {
-            if (g_scale < 0.06 && k < 1.2f) continue;
+            if (IsSecondaryRegion(p.name)) {
+                if (g_set.secondaryRegions == 2) continue;
+                if (g_set.secondaryRegions == 0 && g_scale < FitScale() * 2.2) continue;   // Auto: reveal secondary regions / landmarks when zoomed in
+            }
+            // primary regions stay visible at every zoom level (v0.1.3)
             float r = 2.6f * k;
             SolidBrush b(Color(255, 255, 226, 150)); Pen o(Color(240, 0, 0, 0), 1.2f);
             g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
@@ -819,6 +975,17 @@ static void DrawCompassRing(Graphics& g, double sx, double sy) {
     for (int i = 0; i < 4; i++) { double a = BearingToScreenAngle(i * 90); float tx = (float)(sx + cos(a) * (R + 9 * g_dpi)), ty = (float)(sy + sin(a) * (R + 9 * g_dpi));
         TextC(g, L[i], RectF(tx - 10, ty - 9, 20, 18), i == 0 ? 12.f : 10.f, i == 0 ? Color(255, 255, 90, 90) : C_ACCENT, true); }
     for (int i = 0; i < 8; i++) { double a = BearingToScreenAngle(i * 45); Pen t(Color(170, 232, 168, 64), 1.0f); g.DrawLine(&t, (REAL)(sx + cos(a) * (R - 4)), (REAL)(sy + sin(a) * (R - 4)), (REAL)(sx + cos(a) * R), (REAL)(sy + sin(a) * R)); }
+}
+// v0.1.3: bold high-contrast chevron for the local player (gold fill, thick dark outline, light halo)
+static void DrawPlayerChevron(Graphics& g, double sx, double sy, double ang, float r, bool stale) {
+    float a = (float)ang;
+    auto P = [&](float fx, float fy, float k) { float x = fx * r * k, y = fy * r * k; return PointF((REAL)(sx + x * cos(a) - y * sin(a)), (REAL)(sy + x * sin(a) + y * cos(a))); };
+    auto shape = [&](float k) { return std::vector<PointF>{P(1.25f, 0, k), P(-0.85f, 0.95f, k), P(-0.35f, 0, k), P(-0.85f, -0.95f, k)}; };
+    SolidBrush halo(Color(120, 255, 255, 255)); auto h = shape(1.45f); g.FillPolygon(&halo, h.data(), 4);
+    auto o = shape(1.0f);
+    SolidBrush b(stale ? Color(255, 190, 190, 190) : Color(255, 255, 200, 30)); g.FillPolygon(&b, o.data(), 4);
+    Pen outline(Color(255, 10, 10, 10), 2.6f * g_dpi); outline.SetLineJoin(LineJoinRound); g.DrawPolygon(&outline, o.data(), 4);
+    Pen inner(Color(230, 255, 70, 50), 1.2f * g_dpi); inner.SetLineJoin(LineJoinRound); auto i2 = shape(0.62f); g.DrawPolygon(&inner, i2.data(), 4);
 }
 static void DrawPinShape(Graphics& g, const Pin& p, double sx, double sy, bool target) {
     const PinStyle& st = PIN[p.kind];
@@ -846,7 +1013,7 @@ static bool TargetPos(double& x, double& y, std::wstring& name) {
 enum { B_MENU = 1, B_DEMO, B_PACK, B_CENTER, B_FOLLOW, B_TRAIL, B_ROSTER, B_LOCK, B_HELP, B_MIN, B_CLOSE, B_FIT, B_DL,
        B_MINI, B_QUESTS, B_LAYERS, B_MARKERS, B_ZOOM, B_MAPCTL, B_PINS, B_FULL,
        B_RS_POI, B_RS_WATER, B_RS_SANCT, B_RS_MIGR, B_RS_SPAWN, B_RS_PINS, B_RS_PACK,
-       B_MC_ZIN, B_MC_ZOUT, B_MC_CENTER, B_MC_FULL };
+       B_MC_ZIN, B_MC_ZOUT, B_MC_CENTER, B_MC_FULL, B_STYLE, B_FOOD };
 
 struct UiBtn { int id; std::wstring label, tip; Color col; bool lit; int kind; };   // kind: 0 normal, 1 mini gold, 2 close, 3 checkbox
 static std::vector<RECT> g_stripRects;
@@ -891,7 +1058,7 @@ static void DrawTopBar(Graphics& g, RECT cr) {
     SolidBrush bar(C_BAR); g.FillRectangle(&bar, 0, 0, cr.right, th);
     Pen line(Color(255, 40, 42, 48), 1.f); g.DrawLine(&line, 0, th, cr.right, th);
     int pins = 0; for (auto& p : g_pins) if (p.kind != PK_RALLY) pins++;
-    std::wstring mapName = g_mapSource == L"custom map" ? L"Custom" : L"Gateway";
+    std::wstring mapName = g_mapSource == L"custom map" ? L"Custom" : std::wstring(L"Gateway / ") + STYLE_LONG[std::clamp(g_set.mapStyle, 0, 2)];
     std::wstring title = g_miniMode ? Fmt(L"MMQ Isle %ls  Mini  %ls", APP_VER, mapName.c_str())
         : Fmt(L"MMQ: The Isle Edition %ls     Map: %ls     pins: %d%s", APP_VER, mapName.c_str(), pins, g_demo ? L"     DEMO" : L"");
     Text(g, title, (float)S(8), (float)(th - S(17)) / 2 + 1, g_miniMode ? 9.5f : 11.f, Color(255, 205, 208, 214), true, false);
@@ -926,6 +1093,11 @@ static void DrawBottomBar(Graphics& g, RECT cr) {
     bs.push_back({B_FOLLOW, L"Follow", L"Keep the map centered on you", Color(255, 150, 235, 170), g_set.follow, 0});
     bs.push_back({B_TRAIL, L"Trail", L"Breadcrumb trail of where you have been", C_TEAL, g_set.trail, 0});
     bs.push_back({B_ROSTER, L"Roster", L"Show/hide the pack roster panel", Color(255, 255, 170, 90), g_set.roster, 0});
+    bs.push_back({B_FOOD, L"Food", L"Food / AI spawns: boars, deer, goats, frogs, plants and more. Click to show or hide.", Color(255, 255, 140, 110), g_set.showSpawns, 0});
+    {
+        int cur = std::clamp(g_set.mapStyle, 0, 2);
+        bs.push_back({B_STYLE, std::wstring(L"Map: ") + (g_set.mapImage.empty() ? STYLE_NAME[cur] : L"Custom"), L"Map style: click to cycle VulnonaMAP Detailed -> IsleMaps Light (clean) -> IsleMaps Dark (night). Right-click to choose from a list.", Color(255, 140, 220, 255), cur != 0, 0});
+    }
     bs.push_back({B_LOCK, g_set.clickThrough ? L"Locked" : L"Lock", L"Click-through lock: when locked, mouse clicks pass through the map to the game", Color(255, 255, 140, 140), g_set.clickThrough, 0});
     bs.push_back({B_MENU, L"Menu", L"All settings: opacity, layers, sizes, hotkeys, maps", Color(255, 200, 200, 210), false, 0});
     if (!g_map) bs.push_back({B_DL, L"Get map", L"Download the Gateway basemap from VulnonaMAP (personal use)", C_GOLD, false, 0});
@@ -945,7 +1117,7 @@ static void DrawRightStrip(Graphics& g, RECT m) {
         {B_RS_WATER, L"Water", g_set.showWater, Color(255, 110, 195, 255), L"Water sources: lakes, ponds, rivers"},
         {B_RS_SANCT, L"Sanctuaries", g_set.showSanct, Color(255, 120, 220, 140), L"Sanctuary zones"},
         {B_RS_MIGR, L"Migration", g_set.showMigr, Color(255, 200, 160, 255), L"Migration zones"},
-        {B_RS_SPAWN, L"Spawns", g_set.showSpawns, Color(255, 255, 140, 110), L"AI food spawns: animals (meat), plants, minerals"},
+        {B_RS_SPAWN, L"Food", g_set.showSpawns, Color(255, 255, 140, 110), L"Food / AI spawns: animals (meat: boar, deer, goat...), plants, minerals"},
         {B_RS_PINS, L"Pins", g_set.showPins, Color(255, 255, 214, 48), L"Your custom pins and rally pings"},
         {B_RS_PACK, L"Packmates", g_set.showPack, Color(255, 255, 150, 210), L"Packmate markers and trails"},
     };
@@ -994,10 +1166,11 @@ static void DrawRoster(Graphics& g, RECT m) {
     if (ps.empty()) { Text(g, g_room ? L"Waiting for packmates..." : L"No pack yet. Click Pack.", (float)x + S(8), (float)ry + S(4), 9.5f, C_DIM, false, false); return; }
     for (auto* p : ps) {
         Color c = PEERCOL[p->col % 8];
-        SolidBrush b(c); g.FillEllipse(&b, x + S(8), ry + S(6), S(10), S(10));
+        SolidBrush b(c); g.FillEllipse(&b, x + S(8), ry + S(6), S(11), S(11)); Pen rb(Color(255, 0, 0, 0), 1.4f); g.DrawEllipse(&rb, x + S(8), ry + S(6), S(11), S(11));
         std::wstring tag; if (!p->dino.empty() || !p->stage.empty()) tag = p->dino + (p->dino.empty() || p->stage.empty() ? L"" : L" \u00B7 ") + p->stage;
         Text(g, p->name + (p->sim ? L" (sim)" : L""), (float)x + S(24), (float)ry, 10.5f, C_TEXT, true, false);
-        if (!tag.empty()) { RectF nm = Measure(g, p->name + (p->sim ? L" (sim)" : L""), MkFont(10.5f, true)); Text(g, tag, (float)x + S(28) + nm.Width, (float)ry + 1, 9.f, C_DIM, false, false); }
+        { RectF nm = Measure(g, p->name + (p->sim ? L" (sim)" : L""), MkFont(10.5f, true));
+          Text(g, std::wstring(PEERCOLNAME[p->col % 8]) + (tag.empty() ? L"" : L"  \u00B7 " + tag), (float)x + S(28) + nm.Width, (float)ry + 1, 9.f, c, true, false); }
         std::wstring line2;
         if (p->hasPos && g_hasPos) { double d = DistanceM(g_px, g_py, p->x, p->y), br = BearingDeg(g_px, g_py, p->x, p->y); line2 = FmtDist(d) + L"  " + CompassPoint(br) + Fmt(L" %.0f\u00B0", br); }
         else line2 = p->hasPos ? L"position known" : L"no position yet";
@@ -1067,13 +1240,20 @@ L"  Layers (bottom left) or the right-edge buttons: POIs, water, sanctuaries, mi
 L"  Markers (bottom bar): resize player, packmate, POI and pin markers; Fixed size or Track zoom.\r\n"
 L"  Quests (bottom bar): placeholder tab for future Isle objectives, with a simple survival checklist.\r\n"
 L"  Numpad (while this window has focus): Num+ / Num- zoom, Num8/2/4/6 pan, Num5 center, Num0 Mini, Num7/Num1 marker size\r\n\r\n"
-L"DEMO MODE lets you try everything without owning or launching The Isle.\r\n"
+L"DEMO MODE lets you try everything without owning or launching The Isle.\r\n\r\n"
+L"MAP STYLE (bottom bar 'Map: ...' button cycles, or Menu > Map Style)\r\n"
+L"  VulnonaMAP Detailed, IsleMaps Light (clean simplified terrain) and IsleMaps Dark (night). Switching keeps zoom, pins and trails.\r\n"
+L"  Zone Opacity and Secondary Regions (Auto / On / Off) are in the Menu. Food / AI spawns: bottom bar 'Food' button.\r\n"
+L"  Pack colours: Red, Purple, Cyan, Yellow, Orange, Lime, Pink, White - shown on the map and in the roster.\r\n\r\n"
+L"CREDITS  Map data and detailed basemap: VulnonaMAP by Coco.N (vulnona.com/game/map).\r\n"
+L"  Light and Dark clean Gateway maps: IsleMaps, created by Pont & Emeara (https://www.islemaps.com/).\r\n"
+L"  Help and updates: MMQ.live Discord https://discord.gg/W92PBZqf2f\r\n"
 L"Click anywhere to close this help.";
 
 static void DrawHelp(Graphics& g, RECT cr) {
     if (!g_showHelp) return;
     SolidBrush dim(Color(170, 0, 0, 0)); g.FillRectangle(&dim, 0, 30, cr.right, cr.bottom - 30);
-    float w = std::min<float>((float)cr.right - 30, 720 * g_dpi), h = std::min<float>((float)cr.bottom - 100, 470 * g_dpi);
+    float w = std::min<float>((float)cr.right - 30, 720 * g_dpi), h = std::min<float>((float)cr.bottom - 70, 640 * g_dpi);
     float x = (cr.right - w) / 2, y = 40;
     FillRound(g, RectF(x, y, w, h), 8, Color(245, 18, 23, 31), C_ACCENT);
     Text(g, L"Quick Start - MMQ: The Isle Edition", x + 16, y + 10, 14.f, C_ACCENT, true, false);
@@ -1103,11 +1283,12 @@ static void DrawLayersPanel(Graphics& g, RECT cr) {
     auto pct = [](int v) { return std::to_wstring(v) + L"%"; };
     std::vector<R> rows = {
         {0, L"Layers (on / off)", -1, C_GOLD, true},
-        {IDM_LP_POI, L"Points of interest (place names)", g_set.showLocations, Color(255, 255, 226, 150), false},
+        {IDM_LP_POI, L"Points of interest (primary regions)", g_set.showLocations, Color(255, 255, 226, 150), false},
         {IDM_LP_WATER, L"Water sources", g_set.showWater, Color(255, 110, 195, 255), false},
         {IDM_LP_SANCT, L"Sanctuaries", g_set.showSanct, Color(255, 120, 220, 140), false},
         {IDM_LP_MIGR, L"Migration zones", g_set.showMigr, Color(255, 200, 160, 255), false},
-        {IDM_LP_SPAWN, Fmt(L"Dinosaur / AI food spawns (%d)", (int)g_spawns.size()), g_set.showSpawns, Color(255, 255, 140, 110), false},
+        {IDM_LP_SPAWN, Fmt(L"Food / AI spawns (%d)", (int)g_spawns.size()), g_set.showSpawns, Color(255, 255, 140, 110), false},
+        {IDM_SEC_CYCLE, std::wstring(L"Secondary regions: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto") + L"   (click to change)", -1, Color(255, 255, 226, 150), false},
         {IDM_LP_SP_ANIMAL, L"      Animals (meat: deer, boar, goat...)", g_set.spawnAnimal, Color(255, 255, 120, 90), false},
         {IDM_LP_SP_PLANT, L"      Plants (fruit, vegetables, mushrooms)", g_set.spawnPlant, Color(255, 150, 235, 90), false},
         {IDM_LP_SP_MINERAL, L"      Minerals (salt rocks)", g_set.spawnMineral, Color(255, 225, 225, 235), false},
@@ -1186,9 +1367,25 @@ static void Paint(HWND h) {
     RECT m = MapRect();
     Region oldClip; g.GetClip(&oldClip); g.SetClip(Rect(m.left, m.top, m.right - m.left, m.bottom - m.top));
     ULONGLONG now = GetTickCount64();
-    if (g_map) {
-        double x0, y0, x1, y1; NormToScreen(0, 0, x0, y0); NormToScreen(1, 1, x1, y1);
-        g.DrawImage(g_map, RectF((REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0)));
+    int effStyle = EffectiveStyle();
+    auto drawNorm = [&](Bitmap* b, double nx0, double ny0, double nx1, double ny1) {
+        double x0, y0, x1, y1; NormToScreen(nx0, ny0, x0, y0); NormToScreen(nx1, ny1, x1, y1);
+        g.DrawImage(b, RectF((REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0)));
+    };
+    if (effStyle == -1) drawNorm(g_map, 0, 0, 1, 1);
+    else if (effStyle == 0) {
+        drawNorm(g_map, 0, 0, 1, 1);
+        if (g_water && g_set.showWater) drawNorm(g_water, 0, 0, 1, 1);
+    } else if (effStyle > 0) {
+        // IsleMaps frame -> Vulnona-normalized coordinates (per-style calibration, no drift for markers/pins/POIs)
+        double nx0, ny0, nx1, ny1;
+        g_cal.WorldToNorm(ISLE_MIN_X, ISLE_MIN_Y, nx0, ny0);
+        g_cal.WorldToNorm(ISLE_MAX_X, ISLE_MAX_Y, nx1, ny1);
+        drawNorm(effStyle == 1 ? g_isleLight : g_isleDark, nx0, ny0, nx1, ny1);
+        if (g_set.showWater) {
+            if (g_isleWater) drawNorm(g_isleWater, nx0, ny0, nx1, ny1);
+            else if (g_water) drawNorm(g_water, 0, 0, 1, 1);   // Vulnona water overlay is already in Vulnona-normalized space
+        }
     } else DrawFallbackMap(g, m);
     if (g_set.showGrid) DrawGrid(g, m);
     DrawZones(g);
@@ -1205,7 +1402,9 @@ static void Paint(HWND h) {
         double sx, sy; WorldToScreen(p.x, p.y, sx, sy); Color c = PEERCOL[p.col % 8];
         ULONGLONG age = now - p.posSeen; BYTE alpha = age > 300000 ? 70 : age > 120000 ? 140 : 255;
         Color cc(alpha, c.GetR(), c.GetG(), c.GetB());
-        float mk = FM(); float r = 7 * mk; SolidBrush b(cc); Pen o(Color(alpha, 0, 0, 0), 1.5f); g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
+        float mk = std::max(FM(), 0.9f * g_dpi); float r = 8 * mk;
+        SolidBrush halo(Color((BYTE)(alpha * 0.55f), 255, 255, 255)); g.FillEllipse(&halo, (REAL)sx - r - 3.5f * g_dpi, (REAL)sy - r - 3.5f * g_dpi, 2 * r + 7 * g_dpi, 2 * r + 7 * g_dpi);
+        SolidBrush b(cc); Pen o(Color(alpha, 0, 0, 0), 2.4f * g_dpi); g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
         if (p.heading >= 0) { double a = BearingToScreenAngle(p.heading); DrawArrow(g, sx + cos(a) * r * 1.2, sy + sin(a) * r * 1.2, a, 9 * mk, cc); }
         bool tgt = g_targetType == 2 && g_targetId == p.id;
         if (tgt) { Pen tp(Color(255, 255, 255, 255), 2.0f); tp.SetDashStyle(DashStyleDash); g.DrawEllipse(&tp, (REAL)sx - r - 5, (REAL)sy - r - 5, 2 * r + 10, 2 * r + 10); }
@@ -1213,7 +1412,7 @@ static void Paint(HWND h) {
         if (!tag.empty()) lab += L" [" + tag + L"]";
         if (g_hasPos) { double d = DistanceM(g_px, g_py, p.x, p.y), br = BearingDeg(g_px, g_py, p.x, p.y); lab += L"  " + FmtDist(d) + L" " + CompassPoint(br); }
         if (age > 60000) lab += L"  (" + FmtAge(age) + L")";
-        TextShadow(g, lab, (float)sx + r + 4, (float)sy - 9 * std::min(mk / g_dpi, 1.6f), 10.5f * std::clamp(mk / g_dpi, 0.75f, 1.8f), Color(alpha, c.GetR(), c.GetG(), c.GetB()));
+        { float fs = std::max(11.f, 10.5f * std::clamp(mk / g_dpi, 0.75f, 1.8f)); DrawPillLabel(g, lab, (float)sx + r + 5, (float)sy - fs * g_dpi * 0.8f, fs, Color(alpha, c.GetR(), c.GetG(), c.GetB()), Color((BYTE)(alpha * 0.8f), c.GetR(), c.GetG(), c.GetB())); }
     }
     // pins
     if (g_set.showPins) for (auto& p : g_pins) { double sx, sy; WorldToScreen(p.x, p.y, sx, sy); DrawPinShape(g, p, sx, sy, g_targetType == 1 && g_targetId == p.id); }
@@ -1225,10 +1424,13 @@ static void Paint(HWND h) {
         double sx, sy; WorldToScreen(g_px, g_py, sx, sy);
         if (g_set.compass && !g_miniMode) DrawCompassRing(g, sx, sy);
         ULONGLONG age = now - g_posTime;
-        Color pc = age > 180000 ? Color(255, 170, 170, 170) : Color(255, 255, 255, 255);
-        float pk = FP(); float r = 6 * pk; SolidBrush b(C_TEAL); Pen o(pc, 2.0f); g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
-        if (g_heading >= 0) { double a = BearingToScreenAngle(g_heading); DrawArrow(g, sx + cos(a) * (r + 2 * pk), sy + sin(a) * (r + 2 * pk), a, 14 * pk, age > 180000 ? Color(255, 190, 190, 190) : C_ACCENT); }
-        TextShadow(g, g_set.name + (g_demo ? L" (demo)" : L""), (float)sx + 12 * pk / g_dpi, (float)sy + 8 * pk / g_dpi, 10.5f * std::clamp(pk / g_dpi, 0.75f, 1.8f), Color(255, 255, 255, 255));
+        bool stale = age > 180000;
+        float pk = std::max(FP(), 0.9f * g_dpi); float r = 11 * pk;
+        double a = BearingToScreenAngle(g_heading >= 0 ? g_heading : 0);
+        DrawPlayerChevron(g, sx, sy, a, r, stale);
+        std::wstring nm = g_set.name + (g_demo ? L" (demo)" : L"");
+        float fs = 11.5f * std::clamp(pk / g_dpi, 0.85f, 1.8f);
+        DrawPillLabel(g, nm, (float)sx + r + 5 * g_dpi, (float)sy + r * 0.35f, fs, stale ? Color(255, 210, 210, 210) : Color(255, 255, 236, 120), Color(230, 255, 196, 40));
     }
     // north indicator
     if (!g_miniMode || !g_set.miniControls) { double a = BearingToScreenAngle(0); float cx = (float)m.left + 26 * g_dpi, cy = (float)m.top + 30 * g_dpi; Pen rp(Color(180, 232, 168, 64), 1.2f); g.DrawEllipse(&rp, cx - 16 * g_dpi, cy - 16 * g_dpi, 32 * g_dpi, 32 * g_dpi);
@@ -1570,6 +1772,12 @@ static void HandleCommand(int id) {
     case IDM_DOWNLOAD: StartDownload(); break;
     case IDM_CUSTOM: LoadCustomMap(); break;
     case IDM_RESETMAP: ResetGatewayMap(); break;
+    case IDM_STYLE_0: case IDM_STYLE_1: case IDM_STYLE_2: SetMapStyle(id - IDM_STYLE_0); break;
+    case IDM_STYLE_CYCLE: SetMapStyle((std::clamp(g_set.mapStyle, 0, 2) + 1) % 3); break;
+    case IDM_SEC_AUTO: g_set.secondaryRegions = 0; SetStatus(L"Secondary regions: Auto (shown when zoomed in)."); break;
+    case IDM_SEC_ON: g_set.secondaryRegions = 1; SetStatus(L"Secondary regions: On."); break;
+    case IDM_SEC_OFF: g_set.secondaryRegions = 2; SetStatus(L"Secondary regions: Off (primary regions only)."); break;
+    case IDM_SEC_CYCLE: g_set.secondaryRegions = (g_set.secondaryRegions + 1) % 3; SetStatus(std::wstring(L"Secondary regions: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto")); break;
     case IDM_CLICK: ToggleClickThrough(); break;
     case IDM_TOPMOST: g_set.topmost = !g_set.topmost; ApplyTopmost(); break;
     case IDM_FOLLOW: g_set.follow = !g_set.follow; if (g_set.follow) CenterOnPlayer(); break;
@@ -1639,6 +1847,7 @@ static void HandleCommand(int id) {
         else if (id >= 900 && id < 900 + 6) { int i = id - 900; while ((int)g_set.goals.size() < 6) g_set.goals += L'0'; g_set.goals[i] = g_set.goals[i] == L'1' ? L'0' : L'1'; }
         else if (id >= IDM_MK_P0 && id < IDM_MK_N0 + 4) { const int presets[4] = {70, 100, 140, 190}; int grp = (id - IDM_MK_P0) / 10, i = (id - IDM_MK_P0) % 10;
             if (i < 4) { int v = presets[i]; if (grp == 0) g_set.sizePlayer = v; else if (grp == 1) g_set.sizePack = v; else if (grp == 2) g_set.sizePoi = v; else g_set.sizePin = v; } }
+        else if (id >= IDM_ZONE_OP0 && id <= IDM_ZONE_OP0 + 200) { g_set.zoneOpacity = id - IDM_ZONE_OP0; SetStatus(Fmt(L"Zone opacity: %d%%", g_set.zoneOpacity)); }
         else if (id >= IDM_SPEED_BASE && id < IDM_SPEED_BASE + 5) { const double speeds[5] = {2.5, 4.0, 5.0, 7.0, 10.0}; g_set.speed = speeds[id - IDM_SPEED_BASE]; }
         else if (id >= IDM_PIN_BASE && id < IDM_PIN_BASE + PK_RALLY) PinDialogAt(id - IDM_PIN_BASE, g_ctxWorldPt.x, g_ctxWorldPt.y);
     }
@@ -1722,7 +1931,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_NET_IN: HandleNet(); return 0;
     case WM_NET_STATE: InvalidateRect(h, nullptr, FALSE); return 0;
-    case WM_DL_DONE: { DlResult* r = (DlResult*)l; g_downloading = false; if (r->ok) { LoadMapImage(); FitMap(); } SetStatus(r->msg + (r->ok ? L"" : L" The built-in map keeps working."), 9000); delete r; InvalidateRect(h, nullptr, FALSE); return 0; }
+    case WM_DL_DONE: { DlResult* r = (DlResult*)l; g_downloading = false; if (r->ok) LoadMapImage();   // keep current zoom / pan when a style finishes downloading
+        SetStatus(r->msg + (r->ok ? L"" : L" The previous map keeps working."), 9000); delete r;
+        if (g_miniHwnd && IsWindowVisible(g_miniHwnd)) InvalidateRect(g_miniHwnd, nullptr, FALSE);
+        InvalidateRect(h, nullptr, FALSE);
+        if (g_dlQueued >= 0) { int q = g_dlQueued; g_dlQueued = -1; if (!StyleCached(q)) StartStyleDownload(q); }
+        return 0; }
     case WM_PAINT: Paint(h); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_NCHITTEST: {
@@ -1800,6 +2014,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             case B_ROSTER: g_set.roster = !g_set.roster; break;
             case B_LOCK: ToggleClickThrough(); break;
             case B_DL: StartDownload(); break;
+            case B_FOOD: g_set.showSpawns = !g_set.showSpawns; SaveSettings(); SetStatus(g_set.showSpawns ? L"Food / AI spawns ON." : L"Food / AI spawns OFF."); break;
+            case B_STYLE: SetMapStyle((std::clamp(g_set.mapStyle, 0, 2) + 1) % 3); break;
             }
             InvalidateRect(h, nullptr, FALSE); return 0; }
         RECT m = MapRect(); if (!PtInRect(&m, p)) return 0;
@@ -1906,6 +2122,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     g_myId = NewId();
     bool startDemo = false, shot = false, startMini = false; int openPanel = 0; std::wstring shotPath;
     for (int i = 1; i < argc; i++) { if (wcscmp(argv[i], L"--demo") == 0) startDemo = true; if (wcsncmp(argv[i], L"--screenshot=", 13) == 0) { shot = true; shotPath = argv[i] + 13; } if (wcscmp(argv[i], L"--help") == 0) g_showHelp = true;
+        if (wcsncmp(argv[i], L"--mapstyle=", 11) == 0) { std::wstring v = argv[i] + 11; g_set.mapStyle = (v == L"light") ? 1 : (v == L"dark") ? 2 : 0; }
         if (wcscmp(argv[i], L"--mini") == 0) startMini = true; if (wcscmp(argv[i], L"--layers") == 0) openPanel = 1; if (wcscmp(argv[i], L"--quests") == 0) openPanel = 2; }
 
     WNDCLASSEXW wc{sizeof wc}; wc.style = CS_DBLCLKS; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"MMQIsleMain"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -1925,6 +2142,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (openPanel == 1) g_showLayers = true; else if (openPanel == 2) g_showQuests = true; else if (openPanel == 3) g_showHelp = true;
     ShowWindow(h, show); UpdateWindow(h);
     if (startDemo) SetDemo(true);
+    if (g_set.mapImage.empty()) {   // v0.1.3: make sure the saved map style (and its water layer) is cached; downloads once, in the background
+        int ms = std::clamp(g_set.mapStyle, 0, 2);
+        if (ms > 0 && (!StyleCached(ms) || !g_isleWater)) StartStyleDownload(ms);
+    }
     CheckClipboard(true);
     if (!shot) FirstRun();
     if (shot) {   // test hook: render, save PNG of the window, exit

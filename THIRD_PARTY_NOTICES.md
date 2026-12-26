@@ -42,4 +42,6 @@ Place names and zone outlines in maps/gateway_pois.json (Gateway v0.21 snapshot)
 Community contact & support for VulnonaMAP: Coco's Dev Room Discord (https://discord.gg/NuqdEub), Buy Me a Coffee (https://buymeacoffee.com/CocoN), and OFUSE (https://ofuse.me/cocon).
 The Gateway basemap image itself is NOT included or redistributed; the app can download it from vulnona.com for personal use.
 
+The IsleMaps Light and IsleMaps Dark Gateway maps (https://www.islemaps.com/map/map-light.png and https://www.islemaps.com/map/map-dark.png) and the IsleMaps water layer (https://www.islemaps.com/layers/water.png) are created by Pont (pontsci) & Emeara (emeara), https://www.islemaps.com/. These images are NOT included or redistributed; the app can download them from islemaps.com for personal use.
+
 The Isle is developed by Afterthought LLC. This project is not affiliated with or endorsed by Afterthought LLC.
