@@ -146,7 +146,7 @@ Community servers can have their own rules about third-party tools, so check the
   So **no map picture is included** in this project or release. The app downloads it directly from vulnona.com to your own PC, for your personal use, only if you ask.
   It is saved as maps\gateway_basemap.webp next to the exe.
 - The **built-in stylized map** is drawn by the app (ocean, coordinate grid, zones and place names), so it works offline and before any download.
-- Place names and zone outlines (maps\gateway_pois.json) are factual coordinates from VulnonaMAP (Gateway v0.21 snapshot), included with attribution.
+- Place names, zone outlines (`maps\gateway_pois.json`, Gateway v0.21 snapshot), and AI food spawn coordinates (`maps\gateway_spawns.json`, Gateway v0.21.7 snapshot) are factual coordinates from VulnonaMAP, included with attribution.
 - **Calibration** (maps\gateway_calibration.json): world X −607,000 … 509,000 cm, world Y −505,000 … 607,000 cm, axes swapped (image horizontal = world Y, image vertical = world X), reference image 7800 × 7817.
   The mapping is normalized, so it works at any image resolution. North is −X and east is +Y, so north is up.
 - **Custom maps** (Spiro or future Evrima maps): Menu, *Load custom map image + calibration…*, or drag a PNG/JPG/WebP (and a calibration JSON) onto the window.
@@ -192,7 +192,7 @@ tests\mmq_isle_net_test.exe E (or H) is an optional live test: two clients join 
 ## Credits and license
 
 - Mini Map Quest design and encrypted multiplayer design: Richard George (SRGlive).
-- Map data and basemap: VulnonaMAP by Coco.N, https://vulnona.com/game/map/
+- Map data and basemap: [VulnonaMAP](https://vulnona.com/game/map/) by **Coco.N** ([Coco's Dev Room Discord](https://discord.gg/NuqdEub) · [Buy Me a Coffee](https://buymeacoffee.com/CocoN))
 - WebP decoding: libwebp, Copyright Google Inc., BSD license (see THIRD_PARTY_NOTICES.md).
 - App code: MIT License (see LICENSE).
 
