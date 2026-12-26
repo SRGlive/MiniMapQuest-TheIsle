@@ -38,7 +38,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Map data
 
-Place names and zone outlines in maps/gateway_pois.json are factual coordinates taken from VulnonaMAP by Coco.N (https://vulnona.com/game/map/), Gateway v0.21 snapshot.
+Place names and zone outlines in maps/gateway_pois.json (Gateway v0.21 snapshot) and AI food spawn coordinates in maps/gateway_spawns.json (Gateway v0.21.7 snapshot) are factual coordinates taken from VulnonaMAP by Coco.N (https://vulnona.com/game/map/).
+Community contact & support for VulnonaMAP: Coco's Dev Room Discord (https://discord.gg/NuqdEub), Buy Me a Coffee (https://buymeacoffee.com/CocoN), and OFUSE (https://ofuse.me/cocon).
 The Gateway basemap image itself is NOT included or redistributed; the app can download it from vulnona.com for personal use.
 
 The Isle is developed by Afterthought LLC. This project is not affiliated with or endorsed by Afterthought LLC.
