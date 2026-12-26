@@ -6,6 +6,8 @@ Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who kno
 One small Windows program (MiniMapQuest_TheIsle.exe, about 0.8 MB). Nothing to install, no account, no ads, no payment.
 It does not start with Windows, and it does not touch your audio.
 
+[![MMQ.live Discord](https://img.shields.io/badge/Discord-MMQ.live-5865F2?logo=discord&logoColor=white)](https://discord.gg/W92PBZqf2f)
+
 ---
 
 ## New to *The Isle*? Here's what players actually use this for
@@ -188,6 +190,10 @@ Run MiniMapQuest_TheIsle.exe --selftest <folder> or tests\run_tests.bat. They ch
 - v1.1: size percent clamping and stepping, Fixed vs Track marker scaling, Mini-Map window rect clamping, spawn data parser
 
 tests\mmq_isle_net_test.exe E (or H) is an optional live test: two clients join one room through the real broker and exchange an encrypted position.
+
+## Community & Support
+
+Questions, bug reports, setup help and updates for MMQ: The Isle Edition: join the **[MMQ.live Discord](https://discord.gg/W92PBZqf2f)**.
 
 ## Credits and license
 
