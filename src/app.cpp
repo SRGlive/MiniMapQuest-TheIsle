@@ -82,7 +82,7 @@ struct TrailPt { double x, y; ULONGLONG t; };
 struct Settings {
     int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT, winW = 760, winH = 600;
     int opacity = 92;          // percent
-    bool clickThrough = false, topmost = true, trail = true, compass = true, follow = false, roster = true, toolbar = true;
+    bool clickThrough = false, topmost = false, trail = true, compass = true, follow = false, roster = true, toolbar = true;
     bool showWater = true, showLocations = true, showSanct = true, showMigr = true, showGrid = true, peerTrails = true;
     bool hotkeys = false, demoPeers = true;
     double speed = 5.0;        // assumed travel speed m/s for ETA
@@ -175,7 +175,7 @@ static void LoadSettings() {
     Settings& s = g_set;
     s.winX = IniInt(L"win_x", CW_USEDEFAULT); s.winY = IniInt(L"win_y", CW_USEDEFAULT); s.winW = IniInt(L"win_w", 760); s.winH = IniInt(L"win_h", 600);
     s.opacity = std::clamp(IniInt(L"opacity", 92), 20, 100);
-    s.clickThrough = IniInt(L"click_through", 0) != 0; s.topmost = IniInt(L"always_on_top", 1) != 0; s.trail = IniInt(L"trail", 1) != 0;
+    s.clickThrough = IniInt(L"click_through", 0) != 0; s.topmost = IniInt(L"always_on_top", 0) != 0; s.trail = IniInt(L"trail", 1) != 0;   // main window is not always-on-top by default, so Alt-Tab works
     s.compass = IniInt(L"compass_ring", 1) != 0; s.follow = IniInt(L"follow_player", 0) != 0; s.roster = IniInt(L"roster", 1) != 0; s.toolbar = IniInt(L"toolbar", 1) != 0;
     s.showWater = IniInt(L"layer_water", 1) != 0; s.showLocations = IniInt(L"layer_locations", 1) != 0; s.showSanct = IniInt(L"layer_sanctuaries", 1) != 0;
     s.showMigr = IniInt(L"layer_migrations", 1) != 0; s.showGrid = IniInt(L"grid", 1) != 0; s.peerTrails = IniInt(L"pack_trails", 1) != 0;
@@ -1679,6 +1679,17 @@ static bool HandleNumpad(WPARAM key) {
     (void)numlock;
     return false;
 }
+static int g_mainResizeHit = 0; static POINT g_mainResizeStart{}; static RECT g_mainResizeRect{};
+static void EndMainResize(HWND h) {
+    if (!g_mainResizeHit) return;
+    g_mainResizeHit = 0; KillTimer(h, 78);
+    if (GetCapture() == h) ReleaseCapture();
+    if (!IsIconic(h) && !g_fullscreen) {
+        RECT r; GetWindowRect(h, &r);
+        g_set.winX = r.left; g_set.winY = r.top; g_set.winW = r.right - r.left; g_set.winH = r.bottom - r.top;
+    }
+    SaveSettings();
+}
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_CREATE: {
@@ -1692,6 +1703,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_DPICHANGED: { g_dpi = HIWORD(w) / 96.0f; g_dpiEarly = g_dpi; RECT* r = (RECT*)l; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
     case WM_CLIPBOARDUPDATE: CheckClipboard(false); return 0;
     case WM_TIMER:
+        if (w == 78) {
+            if (g_mainResizeHit && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) EndMainResize(h);
+            return 0; }
         if (w == T_CLIP) CheckClipboard(false);
         if (w == T_TICK) {
             ULONGLONG now = GetTickCount64();
@@ -1714,12 +1728,34 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_NCHITTEST: {
         if (g_set.clickThrough) return HTTRANSPARENT;
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); RECT cr; GetClientRect(h, &cr);
-        int b = S(8); bool L = p.x < b, R = p.x >= cr.right - b, T = p.y < b, B = p.y >= cr.bottom - b;
+        if (g_fullscreen) {
+            if (p.y < TopBarH()) { for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) return HTCLIENT; }
+            return HTCLIENT; }
+        for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) return HTCLIENT;   // buttons win over the resize border
+        int b = std::max(8, S(10)); bool L = p.x < b, R = p.x >= cr.right - b, T = p.y < b, B = p.y >= cr.bottom - b;
         if (T && L) return HTTOPLEFT; if (T && R) return HTTOPRIGHT; if (B && L) return HTBOTTOMLEFT; if (B && R) return HTBOTTOMRIGHT;
         if (L) return HTLEFT; if (R) return HTRIGHT; if (T) return HTTOP; if (B) return HTBOTTOM;
         if (p.y < TopBarH()) { for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) return HTCLIENT; return g_fullscreen ? HTCLIENT : HTCAPTION; }
         return HTCLIENT; }
     case WM_NCLBUTTONDBLCLK: if (w == HTCAPTION) { FitMap(); InvalidateRect(h, nullptr, FALSE); return 0; } break;
+    case WM_NCLBUTTONDOWN: {   // WS_POPUP has no sizing frame: drag-resize the borderless main window ourselves
+        int hit = (int)w;
+        if (!g_fullscreen && !g_set.clickThrough && hit >= HTLEFT && hit <= HTBOTTOMRIGHT) {
+            g_mainResizeHit = hit; GetCursorPos(&g_mainResizeStart); GetWindowRect(h, &g_mainResizeRect);
+            SetCapture(h); SetTimer(h, 78, 30, nullptr); return 0; }
+        break; }
+    case WM_SETCURSOR: {
+        LRESULT hit = LOWORD(l);
+        LPCWSTR cur = nullptr;
+        if (!g_fullscreen && !g_set.clickThrough) {
+            if (hit == HTLEFT || hit == HTRIGHT) cur = IDC_SIZEWE; else if (hit == HTTOP || hit == HTBOTTOM) cur = IDC_SIZENS;
+            else if (hit == HTTOPLEFT || hit == HTBOTTOMRIGHT) cur = IDC_SIZENWSE; else if (hit == HTTOPRIGHT || hit == HTBOTTOMLEFT) cur = IDC_SIZENESW;
+        }
+        if (cur) { SetCursor(LoadCursorW(nullptr, cur)); return TRUE; }
+        break; }
+    case WM_NCLBUTTONUP:
+        if (g_mainResizeHit) { EndMainResize(h); return 0; }
+        break;
     case WM_LBUTTONDOWN: {
         if (g_showHelp) { g_showHelp = false; g_set.helpSeen = true; InvalidateRect(h, nullptr, FALSE); return 0; }
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -1769,6 +1805,19 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         RECT m = MapRect(); if (!PtInRect(&m, p)) return 0;
         g_dragging = true; g_dragMoved = false; g_dragStart = p; g_dragCx = g_cx; g_dragCy = g_cy; SetCapture(h); return 0; }
     case WM_MOUSEMOVE: {
+        if (g_mainResizeHit && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) EndMainResize(h);
+        if (g_mainResizeHit) {
+            POINT c; GetCursorPos(&c); int dx = c.x - g_mainResizeStart.x, dy = c.y - g_mainResizeStart.y;
+            RECT r = g_mainResizeRect; int hit = g_mainResizeHit;
+            if (hit == HTLEFT || hit == HTTOPLEFT || hit == HTBOTTOMLEFT) r.left += dx;
+            if (hit == HTRIGHT || hit == HTTOPRIGHT || hit == HTBOTTOMRIGHT) r.right += dx;
+            if (hit == HTTOP || hit == HTTOPLEFT || hit == HTTOPRIGHT) r.top += dy;
+            if (hit == HTBOTTOM || hit == HTBOTTOMLEFT || hit == HTBOTTOMRIGHT) r.bottom += dy;
+            int minW = S(380), minH = S(300);
+            if (r.right - r.left < minW) { if (hit == HTLEFT || hit == HTTOPLEFT || hit == HTBOTTOMLEFT) r.left = r.right - minW; else r.right = r.left + minW; }
+            if (r.bottom - r.top < minH) { if (hit == HTTOP || hit == HTTOPLEFT || hit == HTTOPRIGHT) r.top = r.bottom - minH; else r.bottom = r.top + minH; }
+            SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0; }
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         if (g_dragging) { int dx = p.x - g_dragStart.x, dy = p.y - g_dragStart.y; if (abs(dx) + abs(dy) > 3) g_dragMoved = true;
             if (g_dragMoved) { g_cx = g_dragCx - dx / (7800.0 * g_scale); g_cy = g_dragCy - dy / (7817.0 * g_scale); if (g_set.follow) g_set.follow = false; InvalidateRect(h, nullptr, FALSE); } return 0; }
@@ -1778,6 +1827,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return 0; }
     case WM_MOUSELEAVE: if (!g_hoverTip.empty()) { g_hoverTip.clear(); InvalidateRect(h, nullptr, FALSE); } return 0;
     case WM_LBUTTONUP: {
+        if (g_mainResizeHit) { EndMainResize(h); return 0; }
         if (!g_dragging) return 0; g_dragging = false; ReleaseCapture();
         if (g_dragMoved) return 0;
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
