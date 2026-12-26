@@ -32,7 +32,7 @@ using namespace isle;
 using namespace Gdiplus;
 
 static const wchar_t* APP_TITLE = L"MMQ: The Isle Edition";
-static const wchar_t* APP_VER = L"0.1.3";
+static const wchar_t* APP_VER = L"0.1.4";
 
 // ---------------------------------------------------------------- utilities
 static std::wstring ExeDir() { wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); std::wstring s = b; size_t p = s.find_last_of(L"\\/"); return s.substr(0, p); }
@@ -82,7 +82,7 @@ struct TrailPt { double x, y; ULONGLONG t; };
 
 struct Settings {
     int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT, winW = 760, winH = 600;
-    int opacity = 92;          // percent
+    int opacity = 100;         // v0.1.4: main window is always fully opaque (no main-map opacity control)
     bool clickThrough = false, topmost = false, trail = true, compass = true, follow = false, roster = true, toolbar = true;
     bool showWater = true, showLocations = true, showSanct = true, showMigr = true, showGrid = true, peerTrails = true;
     bool hotkeys = false, demoPeers = true;
@@ -111,6 +111,9 @@ struct Settings {
     int mapStyle = 0;                                          // 0 = VulnonaMAP Detailed, 1 = IsleMaps Light (clean), 2 = IsleMaps Dark (night)
     int zoneOpacity = 100;                                     // Migration / Sanctuary zone opacity percent (0..200)
     int secondaryRegions = 0;                                  // 0 = Auto (reveal when zoomed in), 1 = On, 2 = Off
+    // ---- v0.1.4 ----
+    bool showSecondary = true;                                 // Secondary Regions / POIs layer on/off (mode Auto/On/Off still applies)
+    bool showRegions = true;                                   // Primary Regions layer on/off
 };
 
 static HWND g_hwnd = nullptr;
@@ -176,10 +179,12 @@ static std::wstring IniPath() { return g_dataDir + L"\\MiniMapQuest_TheIsle.ini"
 static int IniInt(const wchar_t* k, int def) { return GetPrivateProfileIntW(L"isle", k, def, IniPath().c_str()); }
 static std::wstring IniStr(const wchar_t* k, const wchar_t* def) { wchar_t b[1024]; GetPrivateProfileStringW(L"isle", k, def, b, 1024, IniPath().c_str()); return b; }
 static void IniSet(const wchar_t* k, const std::wstring& v) { WritePrivateProfileStringW(L"isle", k, v.c_str(), IniPath().c_str()); }
+static void LoadLayerStyles();
+static void SaveLayerStyles();
 static void LoadSettings() {
     Settings& s = g_set;
     s.winX = IniInt(L"win_x", CW_USEDEFAULT); s.winY = IniInt(L"win_y", CW_USEDEFAULT); s.winW = IniInt(L"win_w", 760); s.winH = IniInt(L"win_h", 600);
-    s.opacity = std::clamp(IniInt(L"opacity", 92), 20, 100);
+    s.opacity = 100;   // v0.1.4: main map is always fully solid; any saved opacity is ignored
     s.clickThrough = IniInt(L"click_through", 0) != 0; s.topmost = IniInt(L"always_on_top", 0) != 0; s.trail = IniInt(L"trail", 1) != 0;   // main window is not always-on-top by default, so Alt-Tab works
     s.compass = IniInt(L"compass_ring", 1) != 0; s.follow = IniInt(L"follow_player", 0) != 0; s.roster = IniInt(L"roster", 1) != 0; s.toolbar = IniInt(L"toolbar", 1) != 0;
     s.showWater = IniInt(L"layer_water", 1) != 0; s.showLocations = IniInt(L"layer_locations", 1) != 0; s.showSanct = IniInt(L"layer_sanctuaries", 1) != 0;
@@ -204,11 +209,13 @@ static void LoadSettings() {
     s.showPins = IniInt(L"layer_pins", 1) != 0; s.showPack = IniInt(L"layer_packmates", 1) != 0;
     s.showSpawns = IniInt(L"layer_spawns", 0) != 0;
     s.spawnAnimal = IniInt(L"spawn_animals", 1) != 0; s.spawnPlant = IniInt(L"spawn_plants", 1) != 0; s.spawnMineral = IniInt(L"spawn_minerals", 0) != 0;
-    s.rightStrip = IniInt(L"right_layer_strip", 1) != 0;
+    s.rightStrip = false;   // v0.1.4: the right-edge strip duplicated the bottom layer bar; removed
     s.goals = IniStr(L"survival_goals", L"");
     { std::wstring ms = IniStr(L"map_style", L"detailed"); s.mapStyle = (ms == L"light" || ms == L"islemaps_light" || ms == L"simple") ? 1 : (ms == L"dark" || ms == L"islemaps_dark") ? 2 : 0; }
     s.zoneOpacity = std::clamp(IniInt(L"zone_opacity", 100), 0, 200);
     { std::wstring sr = IniStr(L"secondary_regions", L"auto"); s.secondaryRegions = sr == L"on" ? 1 : sr == L"off" ? 2 : 0; }
+    s.showSecondary = IniInt(L"layer_secondary", 1) != 0; s.showRegions = IniInt(L"layer_regions", 1) != 0;
+    LoadLayerStyles();
 }
 static void SaveSettings() {
     Settings& s = g_set;
@@ -239,6 +246,60 @@ static void SaveSettings() {
     IniSet(L"map_style", s.mapStyle == 1 ? L"light" : s.mapStyle == 2 ? L"dark" : L"detailed");
     IniSet(L"zone_opacity", std::to_wstring(s.zoneOpacity));
     IniSet(L"secondary_regions", s.secondaryRegions == 1 ? L"on" : s.secondaryRegions == 2 ? L"off" : L"auto");
+    IniSet(L"layer_secondary", s.showSecondary ? L"1" : L"0"); IniSet(L"layer_regions", s.showRegions ? L"1" : L"0");
+    SaveLayerStyles();
+}
+
+
+// ================================================================ v0.1.4 per-layer styles (colour / size / opacity), saved in [layer_styles]
+enum { LY_SANCT, LY_MIGR, LY_WATER, LY_FOOD, LY_REGION, LY_SECONDARY, LY_POI, LY_PLAYER, LY_PACK, LY_TRAIL, LY_COUNT };
+static const wchar_t* LYKEY[LY_COUNT] = {L"sanctuaries", L"migrations", L"water", L"food", L"regions", L"secondary", L"pois", L"player", L"pack", L"trail"};
+static const wchar_t* LYNAME[LY_COUNT] = {L"Sanctuaries", L"Migrations", L"Water", L"Food / AI Spawns", L"Primary Regions", L"Secondary Regions", L"POIs / Pins", L"Player Marker", L"Pack", L"Trail"};
+static const wchar_t* LYCHIP[LY_COUNT] = {L"Sanctuaries", L"Migrations", L"Water", L"Food", L"Regions", L"POIs", L"Pins", L"Player", L"Pack", L"Trail"};
+static const Color LYDEF[LY_COUNT] = {Color(255, 80, 255, 120), Color(255, 215, 120, 255), Color(255, 70, 175, 255), Color(255, 255, 120, 90), Color(255, 255, 250, 235),
+    Color(255, 226, 214, 180), Color(255, 255, 214, 48), Color(255, 255, 200, 30), Color(255, 255, 150, 210), Color(255, 80, 210, 190)};
+struct LyStyle { bool hasCol = false; Color col; int size = 100; int opacity = 100; };
+static LyStyle g_ly[LY_COUNT];
+static const int LY_SIZE_MIN = 60, LY_SIZE_MAX = 200, LY_OP_MIN = 15, LY_OP_MAX = 200;
+static const Color LYPAL[] = {Color(255,255,70,70), Color(255,255,150,40), Color(255,255,225,50), Color(255,120,230,90), Color(255,60,220,170), Color(255,70,190,255),
+    Color(255,90,120,255), Color(255,180,110,255), Color(255,255,110,200), Color(255,245,245,245), Color(255,170,175,185), Color(255,40,44,52)};
+static const int LYPAL_N = 12;
+
+static std::wstring LyHex(Color c) { return Fmt(L"#%02X%02X%02X", c.GetR(), c.GetG(), c.GetB()); }
+static bool ParseHex(std::wstring s, Color& out) {
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'#')) s.erase(s.begin());
+    if (s.size() != 6) return false; unsigned v = 0;
+    for (wchar_t c : s) { v <<= 4; if (c >= L'0' && c <= L'9') v |= c - L'0'; else if (c >= L'a' && c <= L'f') v |= c - L'a' + 10; else if (c >= L'A' && c <= L'F') v |= c - L'A' + 10; else return false; }
+    out = Color(255, (BYTE)(v >> 16), (BYTE)(v >> 8), (BYTE)v); return true;
+}
+static Color LyColor(int i, Color def) { return g_ly[i].hasCol ? Color(255, g_ly[i].col.GetR(), g_ly[i].col.GetG(), g_ly[i].col.GetB()) : def; }
+static Color LySwatch(int i) { return g_ly[i].hasCol ? g_ly[i].col : LYDEF[i]; }
+static BYTE LyA(int i, int base) { return (BYTE)std::clamp(base * g_ly[i].opacity / 100.0, 0.0, 255.0); }
+static Color LyCA(int i, Color def, int baseAlpha) { Color c = LyColor(i, def); return Color(LyA(i, baseAlpha), c.GetR(), c.GetG(), c.GetB()); }
+static float LyK(int i) { return g_ly[i].size / 100.f; }
+static Color Lighten(Color c, int amt) { return Color(c.GetA(), (BYTE)std::min(255, c.GetR() + amt), (BYTE)std::min(255, c.GetG() + amt), (BYTE)std::min(255, c.GetB() + amt)); }
+
+static void ResetLayerStyle(int i) { g_ly[i] = LyStyle(); }
+static void ResetAllLayerStyles() { for (int i = 0; i < LY_COUNT; i++) ResetLayerStyle(i); }
+static void SaveLayerStyles() {
+    for (int i = 0; i < LY_COUNT; i++) { std::wstring k = LYKEY[i];
+        WritePrivateProfileStringW(L"layer_styles", (k + L"_color").c_str(), (g_ly[i].hasCol ? LyHex(g_ly[i].col) : std::wstring(L"default")).c_str(), IniPath().c_str());
+        WritePrivateProfileStringW(L"layer_styles", (k + L"_size").c_str(), std::to_wstring(g_ly[i].size).c_str(), IniPath().c_str());
+        WritePrivateProfileStringW(L"layer_styles", (k + L"_opacity").c_str(), std::to_wstring(g_ly[i].opacity).c_str(), IniPath().c_str());
+    }
+}
+static std::wstring LyIni(const std::wstring& k) { wchar_t b[64]; GetPrivateProfileStringW(L"layer_styles", k.c_str(), L"", b, 64, IniPath().c_str()); return b; }
+static void LoadLayerStyles() {
+    for (int i = 0; i < LY_COUNT; i++) { std::wstring k = LYKEY[i]; LyStyle& L = g_ly[i]; L = LyStyle();
+        std::wstring co = LyIni(k + L"_color"), sz = LyIni(k + L"_size"), op = LyIni(k + L"_opacity");
+        Color c; if (!co.empty() && co != L"default" && ParseHex(co, c)) { L.hasCol = true; L.col = c; }
+        if (!sz.empty()) L.size = std::clamp(_wtoi(sz.c_str()), LY_SIZE_MIN, LY_SIZE_MAX);
+        if (!op.empty()) L.opacity = std::clamp(_wtoi(op.c_str()), LY_OP_MIN, LY_OP_MAX);
+        // migrate v0.1.3 global sizes / zone opacity when this layer has no v0.1.4 entry yet
+        if (sz.empty()) { int old = -1; if (i == LY_PLAYER) old = g_set.sizePlayer; else if (i == LY_PACK) old = g_set.sizePack; else if (i == LY_POI) old = g_set.sizePin; else if (i == LY_REGION || i == LY_SECONDARY) old = g_set.sizePoi;
+            if (old > 0) L.size = std::clamp(old, LY_SIZE_MIN, LY_SIZE_MAX); }
+        if (op.empty() && (i == LY_SANCT || i == LY_MIGR) && g_set.zoneOpacity != 100) L.opacity = std::clamp(g_set.zoneOpacity, LY_OP_MIN, LY_OP_MAX);
+    }
 }
 
 // ---------------------------------------------------------------- pins persistence
@@ -394,9 +455,9 @@ static void StartDownload() { StartStyleDownload(0); }
 
 // ---------------------------------------------------------------- coordinates -> screen
 static float g_dpiEarly = 1.0f;
-static int TopBarH() { return (int)lround((g_miniMode ? 22 : 26) * g_dpiEarly); }
+static int TopBarH() { return (int)lround((g_miniMode ? 22 : 32) * g_dpiEarly); }
 static int StatusH() { return g_miniMode ? 0 : (int)lround(22 * g_dpiEarly); }
-static int BottomBarH() { return (g_miniMode || !g_set.toolbar) ? 0 : (int)lround(28 * g_dpiEarly); }
+static int BottomBarH() { return (g_miniMode || !g_set.toolbar) ? 0 : (int)lround(34 * g_dpiEarly); }
 static HWND g_drawHwnd = nullptr;   // window currently being drawn / hit-tested (main or floating mini)
 static RECT MapRect() { RECT r; GetClientRect(g_drawHwnd ? g_drawHwnd : g_hwnd, &r); r.top += TopBarH(); r.bottom -= StatusH() + BottomBarH(); if (r.bottom < r.top + 10) r.bottom = r.top + 10; return r; }
 static double FitScale() { RECT m = MapRect(); double sw = (m.right - m.left) / 7800.0, sh = (m.bottom - m.top) / 7817.0; return std::max(0.005, std::min(sw, sh)); }
@@ -619,7 +680,7 @@ static void ApplyClickThrough() {
     SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex);
     SetStatus(g_set.clickThrough ? (g_set.hotkeys ? L"Click-through ON: mouse goes to the game. Press Ctrl+Alt+C to unlock." : L"Click-through ON: mouse goes to the game. Turn on hotkeys (menu) or use the tray icon to unlock.") : L"Click-through OFF: you can move, zoom and click the map.", 7000);
 }
-static void ApplyOpacity() { SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)(g_set.opacity * 255 / 100), LWA_ALPHA); }
+static void ApplyOpacity() { g_set.opacity = 100; SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA); }
 static void ApplyMiniOpacity();
 static void SaveMiniRect();
 static void MiniFollowPlayer();
@@ -687,7 +748,7 @@ enum {
     IDM_MK_FIXED = 740, IDM_MK_TRACK, IDM_MK_P_UP, IDM_MK_P_DN, IDM_MK_M_UP, IDM_MK_M_DN, IDM_MK_I_UP, IDM_MK_I_DN, IDM_MK_N_UP, IDM_MK_N_DN, IDM_MK_RESET,
     IDM_MK_P0 = 760, IDM_MK_M0 = 770, IDM_MK_I0 = 780, IDM_MK_N0 = 790,
     IDM_MINI = 810, IDM_QUESTS, IDM_NUMPAD, IDM_MINICTRL, IDM_MINIFOLLOW, IDM_MINICTRL_SIZE, IDM_MINI_OP0 = 830, IDM_FULLSCREEN, IDM_RESETPOS, IDM_MINI_TOPMOST, IDM_MINI_LOCK,
-    IDM_STYLE_0 = 860, IDM_STYLE_1, IDM_STYLE_2, IDM_STYLE_CYCLE, IDM_SEC_AUTO, IDM_SEC_ON, IDM_SEC_OFF, IDM_SEC_CYCLE, IDM_ZONE_OP0 = 880
+    IDM_STYLE_0 = 860, IDM_STYLE_1, IDM_STYLE_2, IDM_STYLE_CYCLE, IDM_SEC_AUTO, IDM_SEC_ON, IDM_SEC_OFF, IDM_SEC_CYCLE, IDM_ZONE_OP0 = 880, IDM_LP_PANEL, IDM_LYRESETALL, IDM_LYEDIT0 = 920
 };
 
 // ---------------------------------------------------------------- menus
@@ -697,48 +758,10 @@ enum {
     IDM_OPACITY_BASE = 200, IDM_SPEED_BASE = 220, IDM_PIN_BASE = 300, IDM_CTX_TARGET = 400, IDM_CTX_PING, IDM_CTX_DELETE, IDM_CTX_COPY, IDM_CTX_PIN_HERE
 };
 static void ShowMainMenu(int x, int y) {
-    HMENU m = CreatePopupMenu(), op = CreatePopupMenu(), layers = CreatePopupMenu(), sp = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_HELP, L"Quick Start / Help\tF1");
-    AppendMenuW(m, MF_STRING | (g_miniOpen ? MF_CHECKED : 0), IDM_MINI, L"Floating Mini-Map window\tNum0");
-    AppendMenuW(m, MF_STRING | (g_showQuests ? MF_CHECKED : 0), IDM_QUESTS, L"Quests & Survival Goals (placeholder)");
-    AppendMenuW(m, MF_STRING | (g_demo ? MF_CHECKED : 0), IDM_DEMO, L"Demo Mode (simulate walk)\tCtrl+Alt+D");
-    AppendMenuW(m, MF_STRING | (g_set.demoPeers ? MF_CHECKED : 0), IDM_DEMO_PEERS, L"Demo includes simulated packmates");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_PACK, g_room ? (L"Pack room: " + g_roomPretty + L"  (change...)").c_str() : L"Join / create Pack room...");
-    if (g_room) { AppendMenuW(m, MF_STRING, IDM_COPYCODE, L"Copy pack room code"); AppendMenuW(m, MF_STRING, IDM_LEAVE, L"Leave pack room"); }
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_CENTER, L"Center on me\tCtrl+Alt+F");
-    AppendMenuW(m, MF_STRING | (g_set.follow ? MF_CHECKED : 0), IDM_FOLLOW, L"Follow me (keep centered)");
-    AppendMenuW(m, MF_STRING, IDM_FIT, L"Show whole map");
-    AppendMenuW(m, MF_STRING | (g_set.trail ? MF_CHECKED : 0), IDM_TRAIL, L"Breadcrumb trail");
-    AppendMenuW(m, MF_STRING, IDM_CLEARTRAIL, L"Clear my trail");
-    AppendMenuW(m, MF_STRING | (g_set.compass ? MF_CHECKED : 0), IDM_COMPASS, L"Compass ring around me");
-    AppendMenuW(m, MF_STRING | (g_set.roster ? MF_CHECKED : 0), IDM_ROSTER, L"Pack roster panel\tCtrl+Alt+R");
-    AppendMenuW(m, MF_STRING | (g_set.toolbar ? MF_CHECKED : 0), IDM_TOOLBAR, L"Show toolbar");
-    AppendMenuW(layers, MF_STRING | (g_set.showWater ? MF_CHECKED : 0), IDM_L_WATER, L"Water sources");
-    AppendMenuW(layers, MF_STRING | (g_set.showLocations ? MF_CHECKED : 0), IDM_L_LOC, L"Location names");
-    AppendMenuW(layers, MF_STRING | (g_set.showSanct ? MF_CHECKED : 0), IDM_L_SANCT, L"Sanctuaries");
-    AppendMenuW(layers, MF_STRING | (g_set.showMigr ? MF_CHECKED : 0), IDM_L_MIGR, L"Migration zones");
-    AppendMenuW(layers, MF_STRING | (g_set.showGrid ? MF_CHECKED : 0), IDM_GRID, L"Coordinate grid");
-    AppendMenuW(layers, MF_STRING | (g_set.peerTrails ? MF_CHECKED : 0), IDM_PEERTRAILS, L"Packmate trails");
-    AppendMenuW(layers, MF_STRING | (g_set.showSpawns ? MF_CHECKED : 0), IDM_LP_SPAWN, L"Dinosaur / AI food spawns");
-    AppendMenuW(layers, MF_STRING | (g_set.showPins ? MF_CHECKED : 0), IDM_LP_PINS, L"Custom pins & rally pings");
-    AppendMenuW(layers, MF_STRING | (g_set.showPack ? MF_CHECKED : 0), IDM_LP_PACK, L"Packmates");
-    AppendMenuW(layers, MF_STRING | (g_set.rightStrip ? MF_CHECKED : 0), IDM_LP_STRIP, L"Right-edge layer buttons");
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)layers, L"Map layers");
-    AppendMenuW(m, MF_STRING | (g_set.numpad ? MF_CHECKED : 0), IDM_NUMPAD, L"Numpad controls (Num+ / Num- zoom, Num5 center, Num0 Mini, Num7/Num1 marker size)");
-    for (int v : {100, 92, 85, 75, 60, 45, 30}) AppendMenuW(op, MF_STRING | (g_set.opacity == v ? MF_CHECKED : 0), IDM_OPACITY_BASE + v, Fmt(L"%d%%", v).c_str());
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)op, L"Opacity");
-    AppendMenuW(m, MF_STRING | (g_set.clickThrough ? MF_CHECKED : 0), IDM_CLICK, L"Click-through lock\tCtrl+Alt+C");
-    AppendMenuW(m, MF_STRING | (g_set.topmost ? MF_CHECKED : 0), IDM_TOPMOST, L"Always on top");
-    AppendMenuW(m, MF_STRING | (g_set.hotkeys ? MF_CHECKED : 0), IDM_HOTKEYS, L"Enable global hotkeys (Ctrl+Alt+...)");
-    const double speeds[5] = {2.5, 4.0, 5.0, 7.0, 10.0}; const wchar_t* sn[5] = {L"2.5 m/s (slow walk)", L"4 m/s (walk)", L"5 m/s (trot, default)", L"7 m/s (fast)", L"10 m/s (sprint)"};
-    for (int i = 0; i < 5; i++) AppendMenuW(sp, MF_STRING | (fabs(g_set.speed - speeds[i]) < 0.01 ? MF_CHECKED : 0), IDM_SPEED_BASE + i, sn[i]);
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)sp, L"ETA travel speed");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_PASTE, L"Read position from clipboard now");
+    HMENU m = CreatePopupMenu();
+    // ---- Map & Style
+    HMENU ms = CreatePopupMenu();
     {
-        HMENU ms = CreatePopupMenu();
         int eff = EffectiveStyle();
         for (int k = 0; k < 3; k++) {
             std::wstring lab = k == 0 ? L"VulnonaMAP (Detailed)" : k == 1 ? L"IsleMaps Light (Clean, simplified terrain)" : L"IsleMaps Dark (Night)";
@@ -747,26 +770,83 @@ static void ShowMainMenu(int x, int y) {
             AppendMenuW(ms, MF_STRING | (g_set.mapStyle == k && g_set.mapImage.empty() ? MF_CHECKED : 0), IDM_STYLE_0 + k, lab.c_str());
         }
         AppendMenuW(ms, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(ms, MF_STRING, IDM_STYLE_CYCLE, L"Next map style (cycle)");
-        int cur = std::clamp(g_set.mapStyle, 0, 2);
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)ms, (std::wstring(L"Map Style: ") + (g_set.mapImage.empty() ? STYLE_LONG[cur] : L"Custom map")).c_str());
-        HMENU zo = CreatePopupMenu();
-        for (int v : {0, 40, 70, 100, 130, 160, 200}) AppendMenuW(zo, MF_STRING | (g_set.zoneOpacity == v ? MF_CHECKED : 0), IDM_ZONE_OP0 + v, v == 0 ? L"Hidden (0%)" : v == 100 ? L"100% (default, high contrast)" : Fmt(L"%d%%", v).c_str());
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)zo, Fmt(L"Zone Opacity (sanctuaries / migration): %d%%", g_set.zoneOpacity).c_str());
-        HMENU sr = CreatePopupMenu();
-        AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 0 ? MF_CHECKED : 0), IDM_SEC_AUTO, L"Auto (show when zoomed in)");
-        AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 1 ? MF_CHECKED : 0), IDM_SEC_ON, L"On (always show)");
-        AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 2 ? MF_CHECKED : 0), IDM_SEC_OFF, L"Off (primary regions only)");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sr, (std::wstring(L"Secondary Regions: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto")).c_str());
-        AppendMenuW(m, MF_STRING | (g_set.showSpawns ? MF_CHECKED : 0), IDM_LP_SPAWN, L"Food / AI spawns (boar, deer, goat, plants...)");
+        AppendMenuW(ms, MF_STRING, IDM_DOWNLOAD, L"Download Gateway map (VulnonaMAP)...");
+        AppendMenuW(ms, MF_STRING, IDM_CUSTOM, L"Load custom map image + calibration...");
+        AppendMenuW(ms, MF_STRING, IDM_RESETMAP, L"Back to Gateway map");
     }
+    int cur = std::clamp(g_set.mapStyle, 0, 2);
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)ms, (std::wstring(L"Map && Style:  ") + (g_set.mapImage.empty() ? STYLE_LONG[cur] : L"Custom map")).c_str());
+    HMENU view = CreatePopupMenu();
+    AppendMenuW(view, MF_STRING, IDM_CENTER, L"Center on me\tNum5");
+    AppendMenuW(view, MF_STRING | (g_set.follow ? MF_CHECKED : 0), IDM_FOLLOW, L"Follow me (keep centered)");
+    AppendMenuW(view, MF_STRING, IDM_FIT, L"Show whole map");
+    AppendMenuW(view, MF_STRING | (g_set.compass ? MF_CHECKED : 0), IDM_COMPASS, L"Compass ring around me");
+    AppendMenuW(view, MF_STRING, IDM_CLEARTRAIL, L"Clear my trail");
+    AppendMenuW(view, MF_STRING, IDM_PASTE, L"Read position from clipboard now");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)view, L"View");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_DOWNLOAD, L"Download Gateway map (VulnonaMAP)...");
-    AppendMenuW(m, MF_STRING, IDM_CUSTOM, L"Load custom map image + calibration...");
-    AppendMenuW(m, MF_STRING, IDM_RESETMAP, L"Use Gateway map");
+    // ---- Layers & Customization
+    HMENU lay = CreatePopupMenu();
+    AppendMenuW(lay, MF_STRING | (g_showLayers ? MF_CHECKED : 0), IDM_LP_PANEL, L"Open Layers panel\t(bottom bar: Layers)");
+    AppendMenuW(lay, MF_SEPARATOR, 0, nullptr);
+    for (int i = 0; i < LY_COUNT; i++) AppendMenuW(lay, MF_STRING, IDM_LYEDIT0 + i, (std::wstring(L"Customize ") + LYNAME[i] + L"...").c_str());
+    AppendMenuW(lay, MF_SEPARATOR, 0, nullptr);
+    HMENU sr = CreatePopupMenu();
+    AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 0 ? MF_CHECKED : 0), IDM_SEC_AUTO, L"Auto (show when zoomed in)");
+    AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 1 ? MF_CHECKED : 0), IDM_SEC_ON, L"On (always show)");
+    AppendMenuW(sr, MF_STRING | (g_set.secondaryRegions == 2 ? MF_CHECKED : 0), IDM_SEC_OFF, L"Off (primary regions only)");
+    AppendMenuW(lay, MF_POPUP, (UINT_PTR)sr, (std::wstring(L"Secondary Regions mode: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto")).c_str());
+    AppendMenuW(lay, MF_STRING | (!g_set.markerTrack ? MF_CHECKED : 0), IDM_MK_FIXED, L"Marker scaling: Fixed (same screen size at any zoom)");
+    AppendMenuW(lay, MF_STRING | (g_set.markerTrack ? MF_CHECKED : 0), IDM_MK_TRACK, L"Marker scaling: Track (grow / shrink with zoom)");
+    AppendMenuW(lay, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(lay, MF_STRING, IDM_LYRESETALL, L"Reset all layer colors, sizes and opacity");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)lay, L"Layers && Customization");
+    // ---- Pack / Sync
+    HMENU pk = CreatePopupMenu();
+    AppendMenuW(pk, MF_STRING, IDM_PACK, g_room ? (L"Pack room: " + g_roomPretty + L"  (change...)").c_str() : L"Join / create Pack room...");
+    if (g_room) { AppendMenuW(pk, MF_STRING, IDM_COPYCODE, L"Copy pack room code"); AppendMenuW(pk, MF_STRING, IDM_LEAVE, L"Leave pack room"); }
+    AppendMenuW(pk, MF_STRING | (g_set.roster ? MF_CHECKED : 0), IDM_ROSTER, L"Pack roster panel\tCtrl+Alt+R");
+    AppendMenuW(pk, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(pk, MF_STRING | (g_demo ? MF_CHECKED : 0), IDM_DEMO, L"Demo Mode (simulate walk)\tCtrl+Alt+D");
+    AppendMenuW(pk, MF_STRING | (g_set.demoPeers ? MF_CHECKED : 0), IDM_DEMO_PEERS, L"Demo includes simulated packmates");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)pk, g_room ? (L"Pack / Sync:  " + g_roomPretty).c_str() : L"Pack / Sync");
+    // ---- Overlay & Hotkeys
+    HMENU ov = CreatePopupMenu();
+    AppendMenuW(ov, MF_STRING | (g_miniOpen ? MF_CHECKED : 0), IDM_MINI, L"Floating Mini-Map window\tNum0");
+    HMENU mop = CreatePopupMenu();
+    for (int v : {100, 90, 80, 70, 60, 45, 30}) AppendMenuW(mop, MF_STRING | (g_set.miniOpacity == v ? MF_CHECKED : 0), IDM_MINI_OP0 + v, Fmt(L"%d%%", v).c_str());
+    AppendMenuW(ov, MF_POPUP, (UINT_PTR)mop, L"Mini-Map opacity");
+    AppendMenuW(ov, MF_STRING | (g_set.miniControls ? MF_CHECKED : 0), IDM_MINICTRL, L"Mini-Map compact controls");
+    AppendMenuW(ov, MF_STRING | (g_set.miniFollow ? MF_CHECKED : 0), IDM_MINIFOLLOW, L"Mini-Map follows me");
+    AppendMenuW(ov, MF_STRING | (g_set.miniTopmost ? MF_CHECKED : 0), IDM_MINI_TOPMOST, L"Mini-Map always on top");
+    AppendMenuW(ov, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(ov, MF_STRING | (g_set.toolbar ? MF_CHECKED : 0), IDM_TOOLBAR, L"Show bottom layer bar");
+    AppendMenuW(ov, MF_STRING | (g_set.clickThrough ? MF_CHECKED : 0), IDM_CLICK, L"Click-through lock\tCtrl+Alt+C");
+    AppendMenuW(ov, MF_STRING | (g_set.topmost ? MF_CHECKED : 0), IDM_TOPMOST, L"Always on top");
+    AppendMenuW(ov, MF_STRING | (g_fullscreen ? MF_CHECKED : 0), IDM_FULLSCREEN, L"Full screen");
+    AppendMenuW(ov, MF_STRING, IDM_RESETPOS, L"Reset window position");
+    AppendMenuW(ov, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(ov, MF_STRING | (g_set.numpad ? MF_CHECKED : 0), IDM_NUMPAD, L"Numpad controls (Num+ / Num- zoom, Num5 center, Num0 Mini)");
+    AppendMenuW(ov, MF_STRING | (g_set.hotkeys ? MF_CHECKED : 0), IDM_HOTKEYS, L"Global hotkeys (Ctrl+Alt+...)");
+    HMENU sp = CreatePopupMenu();
+    const double speeds[5] = {2.5, 4.0, 5.0, 7.0, 10.0}; const wchar_t* sn[5] = {L"2.5 m/s (slow walk)", L"4 m/s (walk)", L"5 m/s (trot, default)", L"7 m/s (fast)", L"10 m/s (sprint)"};
+    for (int i = 0; i < 5; i++) AppendMenuW(sp, MF_STRING | (fabs(g_set.speed - speeds[i]) < 0.01 ? MF_CHECKED : 0), IDM_SPEED_BASE + i, sn[i]);
+    AppendMenuW(ov, MF_POPUP, (UINT_PTR)sp, L"ETA travel speed");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)ov, L"Overlay && Hotkeys");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_README, L"Open README");
-    AppendMenuW(m, MF_STRING, IDM_OPENFOLDER, L"Open app folder");
+    // ---- Help & Credits
+    HMENU hc = CreatePopupMenu();
+    AppendMenuW(hc, MF_STRING, IDM_HELP, L"Quick Start / Help\tF1");
+    AppendMenuW(hc, MF_STRING | (g_showQuests ? MF_CHECKED : 0), IDM_QUESTS, L"Quests & Survival Goals (coming soon)");
+    AppendMenuW(hc, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hc, MF_STRING, IDM_README, L"Open README");
+    AppendMenuW(hc, MF_STRING, IDM_OPENFOLDER, L"Open app folder");
+    AppendMenuW(hc, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hc, MF_STRING | MF_GRAYED, 0, L"Map data: VulnonaMAP by Coco.N");
+    AppendMenuW(hc, MF_STRING | MF_GRAYED, 0, L"Light / Dark maps: IsleMaps by Pont & Emeara");
+    AppendMenuW(hc, MF_STRING | MF_GRAYED, 0, L"Discord: discord.gg/W92PBZqf2f");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)hc, L"Help && Credits");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"Exit");
     TrackPopupMenu(m, TPM_RIGHTBUTTON, x, y, 0, g_hwnd, nullptr);
     DestroyMenu(m);
@@ -822,7 +902,7 @@ static void Text(Graphics& g, const std::wstring& s, float x, float y, float px,
 static void TextC(Graphics& g, const std::wstring& s, RectF r, float px, Color c, bool bold = false) {
     Font* f = MkFont(px, bold); StringFormat sf; sf.SetAlignment(StringAlignmentCenter); sf.SetLineAlignment(StringAlignmentCenter); SolidBrush b(c); g.DrawString(s.c_str(), -1, f, r, &sf, &b); delete f; }
 
-static const Color C_BAR(255, 13, 14, 17), C_BTN(255, 36, 38, 42), C_BTNLINE(255, 80, 82, 88), C_BTNTEXT(255, 170, 170, 170), C_GOLD(255, 255, 214, 48);
+static const Color C_BAR(240, 14, 16, 18), C_BTN(255, 36, 38, 42), C_BTNLINE(255, 80, 82, 88), C_BTNTEXT(255, 170, 170, 170), C_GOLD(255, 255, 214, 48);
 // element scale factors (percent setting x optional Track-zoom scaling)
 static double RefScale() { return 0.10; }
 static float FK(int pct) { return (float)MarkerFactor(pct, g_set.markerTrack, g_scale, RefScale()) * g_dpi; }
@@ -867,16 +947,18 @@ static void DrawZones(Graphics& g) {
         if (sanct && !g_set.showSanct) continue; if (!sanct && !g_set.showMigr) continue;
         if (z.pts.size() < 3) continue;
         std::vector<PointF> pts; for (auto& p : z.pts) { double sx, sy; WorldToScreen(p.first, p.second, sx, sy); pts.push_back(PointF((REAL)sx, (REAL)sy)); }
-        Color c = sanct ? Color(255, 80, 255, 120) : Color(255, 215, 120, 255);
-        double zo = std::clamp(g_set.zoneOpacity, 0, 200) / 100.0;
+        int ly = sanct ? LY_SANCT : LY_MIGR;
+        Color c = LyColor(ly, sanct ? Color(255, 80, 255, 120) : Color(255, 215, 120, 255));
+        double zo = std::clamp(g_ly[ly].opacity, 0, 200) / 100.0;
+        float zk = LyK(ly);
         auto A = [&](double a) { return (BYTE)std::clamp(a * zo, 0.0, 255.0); };
         SolidBrush fill(Color(A(sanct ? 80 : 72), c.GetR(), c.GetG(), c.GetB()));
-        Pen halo(Color(A(150), 0, 0, 0), 4.2f * g_dpi); Pen pen(Color(A(245), c.GetR(), c.GetG(), c.GetB()), 2.4f * g_dpi);
+        Pen halo(Color(A(150), 0, 0, 0), 4.2f * g_dpi * zk); Pen pen(Color(A(245), c.GetR(), c.GetG(), c.GetB()), 2.4f * g_dpi * zk);
         halo.SetLineJoin(LineJoinRound); pen.SetLineJoin(LineJoinRound);
         if (zo > 0) {
             g.FillPolygon(&fill, pts.data(), (INT)pts.size());
             g.DrawPolygon(&halo, pts.data(), (INT)pts.size()); g.DrawPolygon(&pen, pts.data(), (INT)pts.size());
-            if (g_scale > 0.11) { double sx, sy; WorldToScreen(z.cx, z.cy, sx, sy); TextShadow(g, (sanct ? L"Sanctuary: " : L"Migration: ") + z.name, (float)sx - 30, (float)sy - 7, 10.5f, Color(A(255), c.GetR(), c.GetG(), c.GetB()), true); }
+            if (g_scale > 0.11) { double sx, sy; WorldToScreen(z.cx, z.cy, sx, sy); TextShadow(g, (sanct ? L"Sanctuary: " : L"Migration: ") + z.name, (float)sx - 30, (float)sy - 7, 10.5f * zk, Color(A(255), c.GetR(), c.GetG(), c.GetB()), true); }
         }
     }
 }
@@ -892,7 +974,7 @@ static float PillWidth(Graphics& g, const std::wstring& t, float px) { Font* f =
 
 static void DrawSpawns(Graphics& g) {
     if (!g_set.showSpawns) return;
-    float k = FI();
+    float k = FI() * LyK(LY_FOOD);
     // Pass 1 draws every marker. Pass 2 draws the bold pill labels, skipping any label that would overlap one already drawn,
     // so zoomed-out views stay readable instead of turning into a pile of overlapping text.
     std::vector<RectF> placed;
@@ -903,7 +985,8 @@ static void DrawSpawns(Graphics& g) {
         bool an = sp.kind == "animal", mi = sp.kind == "mineral";
         if (an && !g_set.spawnAnimal) continue; if (mi && !g_set.spawnMineral) continue; if (!an && !mi && !g_set.spawnPlant) continue;
         double sx, sy; WorldToScreen(sp.x, sp.y, sx, sy);
-        Color c = an ? Color(255, 255, 120, 90) : mi ? Color(255, 225, 225, 235) : Color(255, 150, 235, 90);
+        Color c = LyColor(LY_FOOD, an ? Color(255, 255, 120, 90) : mi ? Color(255, 225, 225, 235) : Color(255, 150, 235, 90));
+        c = Color(LyA(LY_FOOD, 255), c.GetR(), c.GetG(), c.GetB());
         float r = (an ? 4.6f : 3.8f) * std::max(k, 0.9f * g_dpi);
         SolidBrush b(c); Pen o(Color(240, 0, 0, 0), 1.4f);
         if (an) { PointF t[3] = {PointF((REAL)sx, (REAL)sy - r), PointF((REAL)sx + r, (REAL)sy + r * 0.8f), PointF((REAL)sx - r, (REAL)sy + r * 0.8f)}; g.FillPolygon(&b, t, 3); g.DrawPolygon(&o, t, 3); }
@@ -921,7 +1004,7 @@ static void DrawSpawns(Graphics& g) {
         for (auto& q : placed) if (rc.X < q.X + q.Width && rc.X + rc.Width > q.X && rc.Y < q.Y + q.Height && rc.Y + rc.Height > q.Y) { hit = true; break; }
         if (hit) continue;
         placed.push_back(rc);
-        DrawPillLabel(g, l.text, l.x, l.y, l.fs, Color(255, std::min(255, l.c.GetR() + 30), std::min(255, l.c.GetG() + 30), std::min(255, l.c.GetB() + 30)), Color(200, l.c.GetR(), l.c.GetG(), l.c.GetB()));
+        DrawPillLabel(g, l.text, l.x, l.y, l.fs, Color(l.c.GetA(), std::min(255, l.c.GetR() + 30), std::min(255, l.c.GetG() + 30), std::min(255, l.c.GetB() + 30)), Color((BYTE)(l.c.GetA() * 200 / 255), l.c.GetR(), l.c.GetG(), l.c.GetB()));
     }
 }
 // v0.1.3: secondary = sub-regions / man-made landmarks (sites, gates, tunnels, bridges, collapsed points...). Everything else is a primary region.
@@ -935,25 +1018,32 @@ static bool IsSecondaryRegion(const std::wstring& n) {
 static void DrawPois(Graphics& g) {
     float k = FI();
     for (auto& p : g_pois.points) {
-        bool water = p.kind == "water"; if (water && !g_set.showWater) continue; if (!water && !g_set.showLocations) continue;
+        bool water = p.kind == "water"; if (water && !g_set.showWater) continue;
+        bool secondary = !water && IsSecondaryRegion(p.name);
+        if (!water && !secondary && !g_set.showLocations) continue;
+        if (secondary && !g_set.showSecondary) continue;
         double sx, sy; WorldToScreen(p.x, p.y, sx, sy);
         if (water) {
-            float r = 4.2f * k;
-            SolidBrush halo(Color(90, 60, 170, 255)); g.FillEllipse(&halo, (REAL)sx - r - 2.5f * k, (REAL)sy - r - 2.5f * k, 2 * r + 5 * k, 2 * r + 5 * k);
-            SolidBrush b(Color(255, 70, 175, 255)); Pen o(Color(255, 5, 15, 30), 1.4f); Pen w(Color(255, 220, 245, 255), 1.0f);
+            float wk = k * LyK(LY_WATER); float r = 4.2f * wk;
+            Color wc = LyColor(LY_WATER, Color(255, 70, 175, 255));
+            SolidBrush halo(LyCA(LY_WATER, wc, 90)); g.FillEllipse(&halo, (REAL)sx - r - 2.5f * wk, (REAL)sy - r - 2.5f * wk, 2 * r + 5 * wk, 2 * r + 5 * wk);
+            SolidBrush b(LyCA(LY_WATER, wc, 255)); Pen o(Color(LyA(LY_WATER, 255), 5, 15, 30), 1.4f); Pen w(Color(LyA(LY_WATER, 255), 220, 245, 255), 1.0f);
             g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r - 1, (REAL)sy - r - 1, 2 * r + 2, 2 * r + 2);
             g.DrawEllipse(&w, (REAL)sx - r + 1.2f * k, (REAL)sy - r + 1.2f * k, 2 * r - 2.4f * k, 2 * r - 2.4f * k);
-            if (g_scale > 0.08) TextShadow(g, p.name, (float)sx + r + 4, (float)sy - 8 * std::min(k, 1.5f), 10.f * std::clamp(k, 0.7f, 1.8f), Color(255, 150, 215, 255));
+            if (g_scale > 0.08) { Color wt = LyColor(LY_WATER, Color(255, 150, 215, 255)); TextShadow(g, p.name, (float)sx + r + 4, (float)sy - 8 * std::min(wk, 1.5f), 10.f * std::clamp(wk, 0.7f, 1.8f), Color(LyA(LY_WATER, 255), wt.GetR(), wt.GetG(), wt.GetB())); }
         } else {
             if (IsSecondaryRegion(p.name)) {
                 if (g_set.secondaryRegions == 2) continue;
                 if (g_set.secondaryRegions == 0 && g_scale < FitScale() * 2.2) continue;   // Auto: reveal secondary regions / landmarks when zoomed in
             }
             // primary regions stay visible at every zoom level (v0.1.3)
-            float r = 2.6f * k;
-            SolidBrush b(Color(255, 255, 226, 150)); Pen o(Color(240, 0, 0, 0), 1.2f);
+            int ly = secondary ? LY_SECONDARY : LY_REGION;
+            float rk = k * LyK(ly);
+            float r = (secondary ? 2.2f : 2.6f) * rk;
+            Color rc = LyColor(ly, secondary ? Color(255, 226, 214, 180) : Color(255, 255, 250, 235));
+            SolidBrush b(Color(LyA(ly, 255), rc.GetR(), rc.GetG(), rc.GetB())); Pen o(Color(LyA(ly, 240), 0, 0, 0), 1.2f);
             g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
-            TextShadow(g, p.name, (float)sx + r + 3, (float)sy - 8 * std::min(k, 1.5f), 11.f * std::clamp(k, 0.7f, 1.8f), Color(255, 255, 250, 235));
+            TextShadow(g, p.name, (float)sx + r + 3, (float)sy - 8 * std::min(rk, 1.5f), (secondary ? 10.f : 11.f) * std::clamp(rk, 0.7f, 1.8f), Color(LyA(ly, 255), rc.GetR(), rc.GetG(), rc.GetB()));
         }
     }
 }
@@ -981,28 +1071,31 @@ static void DrawPlayerChevron(Graphics& g, double sx, double sy, double ang, flo
     float a = (float)ang;
     auto P = [&](float fx, float fy, float k) { float x = fx * r * k, y = fy * r * k; return PointF((REAL)(sx + x * cos(a) - y * sin(a)), (REAL)(sy + x * sin(a) + y * cos(a))); };
     auto shape = [&](float k) { return std::vector<PointF>{P(1.25f, 0, k), P(-0.85f, 0.95f, k), P(-0.35f, 0, k), P(-0.85f, -0.95f, k)}; };
-    SolidBrush halo(Color(120, 255, 255, 255)); auto h = shape(1.45f); g.FillPolygon(&halo, h.data(), 4);
+    auto h = shape(1.45f);
     auto o = shape(1.0f);
-    SolidBrush b(stale ? Color(255, 190, 190, 190) : Color(255, 255, 200, 30)); g.FillPolygon(&b, o.data(), 4);
-    Pen outline(Color(255, 10, 10, 10), 2.6f * g_dpi); outline.SetLineJoin(LineJoinRound); g.DrawPolygon(&outline, o.data(), 4);
+    Color pc = stale ? Color(255, 190, 190, 190) : LyColor(LY_PLAYER, Color(255, 255, 200, 30));
+    SolidBrush haloP(Color(LyA(LY_PLAYER, 120), 255, 255, 255)); g.FillPolygon(&haloP, h.data(), 4);
+    SolidBrush b(Color(LyA(LY_PLAYER, 255), pc.GetR(), pc.GetG(), pc.GetB())); g.FillPolygon(&b, o.data(), 4);
+    Pen outline(Color(LyA(LY_PLAYER, 255), 10, 10, 10), 2.6f * g_dpi); outline.SetLineJoin(LineJoinRound); g.DrawPolygon(&outline, o.data(), 4);
     Pen inner(Color(230, 255, 70, 50), 1.2f * g_dpi); inner.SetLineJoin(LineJoinRound); auto i2 = shape(0.62f); g.DrawPolygon(&inner, i2.data(), 4);
 }
 static void DrawPinShape(Graphics& g, const Pin& p, double sx, double sy, bool target) {
     const PinStyle& st = PIN[p.kind];
-    float k = FN();
+    Color pinC = LyColor(LY_POI, st.col); pinC = Color(LyA(LY_POI, 255), pinC.GetR(), pinC.GetG(), pinC.GetB());
+    float k = FN() * LyK(LY_POI);
     float r = 8 * k;
     if (p.kind == PK_RALLY) {   // pulsing rally marker
         double ph = (GetTickCount64() - p.created) % 1200 / 1200.0; float rr = r + (float)(ph * 16 * k);
         Pen pp(Color((BYTE)(220 * (1 - ph)), st.col.GetR(), st.col.GetG(), st.col.GetB()), 2.5f); g.DrawEllipse(&pp, (REAL)sx - rr, (REAL)sy - rr, 2 * rr, 2 * rr);
     }
-    SolidBrush b(st.col); Pen o(Color(230, 0, 0, 0), 1.5f);
+    SolidBrush b(pinC); Pen o(Color(LyA(LY_POI, 230), 0, 0, 0), 1.5f);
     PointF d[4] = {PointF((REAL)sx, (REAL)sy - r), PointF((REAL)sx + r, (REAL)sy), PointF((REAL)sx, (REAL)sy + r), PointF((REAL)sx - r, (REAL)sy)};
     g.FillPolygon(&b, d, 4); g.DrawPolygon(&o, d, 4);
     TextC(g, st.glyph, RectF((REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r), 8.5f * std::clamp(k / g_dpi, 0.6f, 2.2f), Color(255, 10, 10, 10), true);
     if (target) { Pen tp(Color(255, 255, 255, 255), 2.0f); tp.SetDashStyle(DashStyleDash); g.DrawEllipse(&tp, (REAL)sx - r - 5, (REAL)sy - r - 5, 2 * r + 10, 2 * r + 10); }
     std::wstring lab = p.name; if (p.kind == PK_RALLY && !p.owner.empty()) lab = p.owner + L": " + p.name;
     else if (!p.owner.empty() && p.owner != g_set.name) lab += L" (" + p.owner + L")";
-    TextShadow(g, lab, (float)sx + r + 3, (float)sy - 8 * std::min(k / g_dpi, 1.6f), 10.f * std::clamp(k / g_dpi, 0.75f, 1.8f), st.col);
+    TextShadow(g, lab, (float)sx + r + 3, (float)sy - 8 * std::min(k / g_dpi, 1.6f), 10.f * std::clamp(k / g_dpi, 0.75f, 1.8f), pinC);
 }
 static bool TargetPos(double& x, double& y, std::wstring& name) {
     if (g_targetType == 1) { Pin* p = FindPin(g_targetId); if (p) { x = p->x; y = p->y; name = p->name; return true; } }
@@ -1013,19 +1106,20 @@ static bool TargetPos(double& x, double& y, std::wstring& name) {
 enum { B_MENU = 1, B_DEMO, B_PACK, B_CENTER, B_FOLLOW, B_TRAIL, B_ROSTER, B_LOCK, B_HELP, B_MIN, B_CLOSE, B_FIT, B_DL,
        B_MINI, B_QUESTS, B_LAYERS, B_MARKERS, B_ZOOM, B_MAPCTL, B_PINS, B_FULL,
        B_RS_POI, B_RS_WATER, B_RS_SANCT, B_RS_MIGR, B_RS_SPAWN, B_RS_PINS, B_RS_PACK,
-       B_MC_ZIN, B_MC_ZOUT, B_MC_CENTER, B_MC_FULL, B_STYLE, B_FOOD };
+       B_MC_ZIN, B_MC_ZOUT, B_MC_CENTER, B_MC_FULL, B_STYLE, B_FOOD, B_STYLE_DET, B_STYLE_LIGHT, B_STYLE_DARK, B_CHIP0 };
 
 struct UiBtn { int id; std::wstring label, tip; Color col; bool lit; int kind; };   // kind: 0 normal, 1 mini gold, 2 close, 3 checkbox
 static std::vector<RECT> g_stripRects;
 
+
 static void DrawMmqButton(Graphics& g, const RECT& rr, const UiBtn& b, float fontPx) {
     RectF r((REAL)rr.left, (REAL)rr.top, (REAL)(rr.right - rr.left), (REAL)(rr.bottom - rr.top));
-    POINT cur; GetCursorPos(&cur); ScreenToClient(g_hwnd, &cur); bool hov = PtInRect(&rr, cur) && !g_set.clickThrough;
+    POINT cur; GetCursorPos(&cur); ScreenToClient(g_drawHwnd ? g_drawHwnd : g_hwnd, &cur); bool hov = PtInRect(&rr, cur) && !g_set.clickThrough;
     Color bg = b.lit ? Color(255, (BYTE)(b.col.GetR() * 0.30), (BYTE)(b.col.GetG() * 0.30), (BYTE)(b.col.GetB() * 0.30)) : C_BTN;
     Color line = b.lit ? b.col : C_BTNLINE; Color txt = b.lit ? b.col : C_BTNTEXT;
-    if (b.kind == 1) { bg = b.lit ? Color(255, 92, 72, 8) : Color(255, 46, 38, 10); line = C_GOLD; txt = Color(255, 255, 220, 70); }
+    if (b.kind == 1) { bg = b.lit ? Color(255, 92, 72, 8) : Color(255, 46, 38, 10); if (hov) bg = Color(255, 120, 96, 16); line = C_GOLD; txt = Color(255, 255, 220, 70); }
     if (b.kind == 2) { bg = Color(255, 48, 30, 30); }
-    if (hov) bg = Color(255, std::min(255, bg.GetR() + 30), std::min(255, bg.GetG() + 30), std::min(255, bg.GetB() + 30));
+    if (hov && b.kind != 1) bg = Color(255, std::min(255, bg.GetR() + 30), std::min(255, bg.GetG() + 30), std::min(255, bg.GetB() + 30));
     SolidBrush br(bg); g.FillRectangle(&br, r);
     Pen bp(line, (b.lit || b.kind == 1) ? 1.6f : 1.f); g.DrawRectangle(&bp, r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
     if (b.kind == 3) {
@@ -1040,38 +1134,101 @@ static void DrawMmqButton(Graphics& g, const RECT& rr, const UiBtn& b, float fon
         return; }
     TextC(g, b.label, r, fontPx, txt, true);
 }
+static int BtnWidth(Graphics& g, const UiBtn& b, int h, float fontPx) {
+    Font* f = MkFont(fontPx, true); RectF m = Measure(g, b.label, f); delete f;
+    int w = (int)ceil(m.Width) + S(16);
+    if (b.id == B_FULL || b.label.size() <= 1) w = std::max(w, h + S(6));
+    return w;
+}
 static void PlaceRow(Graphics& g, std::vector<UiBtn>& bs, int& x, int y, int h, int dir, float fontPx, int gap) {
-    Font* f = MkFont(fontPx, true);
     for (auto& b : bs) {
-        RectF m = Measure(g, b.label, f); int w = (int)m.Width + S(12);
-        if (b.id == B_FULL || b.label.size() <= 1) w = std::max(w, h + S(4));
-        if (b.kind == 3) w = (int)m.Width + S(26);
+        int w = BtnWidth(g, b, h, fontPx);
         RECT r; if (dir < 0) { x -= w; r = {x, y, x + w, y + h}; x -= gap; } else { r = {x, y, x + w, y + h}; x += w + gap; }
         DrawMmqButton(g, r, b, fontPx);
         g_btns.push_back({r, b.id, b.label, b.tip, b.lit});
     }
-    delete f;
 }
+
+// v0.1.4 bottom quick-layer chips: left-click toggles, right-click customizes
+static const int CHIP_LAYERS[8] = {LY_SANCT, LY_MIGR, LY_WATER, LY_FOOD, LY_REGION, LY_SECONDARY, LY_PACK, LY_TRAIL};
+static bool LayerOn(int ly) {
+    switch (ly) {
+    case LY_SANCT: return g_set.showSanct; case LY_MIGR: return g_set.showMigr; case LY_WATER: return g_set.showWater; case LY_FOOD: return g_set.showSpawns;
+    case LY_REGION: return g_set.showLocations; case LY_SECONDARY: return g_set.showSecondary; case LY_POI: return g_set.showPins; case LY_PACK: return g_set.showPack;
+    case LY_TRAIL: return g_set.trail; }
+    return true;
+}
+static void SetLayerOn(int ly, bool on) {
+    switch (ly) {
+    case LY_SANCT: g_set.showSanct = on; break; case LY_MIGR: g_set.showMigr = on; break; case LY_WATER: g_set.showWater = on; break; case LY_FOOD: g_set.showSpawns = on; break;
+    case LY_REGION: g_set.showLocations = on; break; case LY_SECONDARY: g_set.showSecondary = on; break; case LY_POI: g_set.showPins = on; break; case LY_PACK: g_set.showPack = on; break;
+    case LY_TRAIL: g_set.trail = on; break; }
+}
+static const wchar_t* LAYER_HINT = L"Left-click: toggle  \u2022  Right-click: color, size & opacity";
 
 static void DrawTopBar(Graphics& g, RECT cr) {
     int th = TopBarH();
     SolidBrush bar(C_BAR); g.FillRectangle(&bar, 0, 0, cr.right, th);
-    Pen line(Color(255, 40, 42, 48), 1.f); g.DrawLine(&line, 0, th, cr.right, th);
-    int pins = 0; for (auto& p : g_pins) if (p.kind != PK_RALLY) pins++;
-    std::wstring mapName = g_mapSource == L"custom map" ? L"Custom" : std::wstring(L"Gateway / ") + STYLE_LONG[std::clamp(g_set.mapStyle, 0, 2)];
-    std::wstring title = g_miniMode ? Fmt(L"MMQ Isle %ls  Mini  %ls", APP_VER, mapName.c_str())
-        : Fmt(L"MMQ: The Isle Edition %ls     Map: %ls     pins: %d%s", APP_VER, mapName.c_str(), pins, g_demo ? L"     DEMO" : L"");
-    Text(g, title, (float)S(8), (float)(th - S(17)) / 2 + 1, g_miniMode ? 9.5f : 11.f, Color(255, 205, 208, 214), true, false);
-    int x = cr.right - S(4), h = th - S(8), y = S(4);
+    Pen line(Color(255, 40, 42, 48), 1.f); g.DrawLine(&line, 0, th - 1, cr.right, th - 1);
+    // right side: window controls, Help, Mini, Menu, Map Style pill
+    int x = cr.right - S(6), h = th - S(10), y = S(5);
     std::vector<UiBtn> bs;
     bs.push_back({B_CLOSE, L"\u2715", g_miniMode ? L"Close the floating Mini-Map (the main map stays open)" : L"Close MMQ: The Isle Edition", C_BTNTEXT, false, 2});
     if (!g_miniMode) {
         bs.push_back({B_MIN, L"\u2014", L"Minimize", C_BTNTEXT, false, 0});
         bs.push_back({B_FULL, L"", g_fullscreen ? L"Leave full screen" : L"Full screen on this monitor", C_BTNTEXT, g_fullscreen, 0});
-        bs.push_back({B_HELP, L"?", L"Quick Start / Help (F1): how Isle players use this", C_BTNTEXT, false, 0});
+        bs.push_back({B_HELP, L"?", L"Quick Start / Help (F1)", C_BTNTEXT, g_showHelp, 0});
     }
-    bs.push_back({B_MINI, L"Mini", g_miniMode ? L"Close the floating Mini-Map (Num0). The main map stays open." : (g_miniOpen ? L"Close the floating Mini-Map window (Num0). The main map stays as it is." : L"Open a separate floating Mini-Map window (Num0). The main map stays open. The Mini-Map keeps its own position, size, zoom and opacity."), C_GOLD, g_miniMode || g_miniOpen, 1});
-    PlaceRow(g, bs, x, y, h, -1, g_miniMode ? 9.f : 10.f, S(3));
+    bs.push_back({B_MINI, L"Mini", g_miniMode ? L"Close the floating Mini-Map (Num0). The main map stays open." : (g_miniOpen ? L"Close the floating Mini-Map window (Num0)." : L"Open a separate floating Mini-Map window (Num0)."), C_GOLD, g_miniMode || g_miniOpen, 1});
+    if (!g_miniMode) bs.push_back({B_MENU, L"Menu", L"Map & Style, Layers & Customization, Pack / Sync, Overlay & Hotkeys, Help & Credits", Color(255, 200, 204, 212), false, 0});
+    PlaceRow(g, bs, x, y, h, -1, g_miniMode ? 9.f : 10.f, S(4));
+    int rightLimit = x - S(6);
+    if (!g_miniMode) {
+        // segmented Map Style pill: Detailed | Light | Dark
+        int cur = std::clamp(g_set.mapStyle, 0, 2);
+        int ids[3] = {B_STYLE_DET, B_STYLE_LIGHT, B_STYLE_DARK};
+        const wchar_t* tips[3] = {L"Map style: VulnonaMAP Detailed", L"Map style: IsleMaps Light (clean, simplified terrain)", L"Map style: IsleMaps Dark (night)"};
+        Font* f = MkFont(9.5f, true);
+        int segW[3]; int total = S(4);
+        for (int k = 0; k < 3; k++) { segW[k] = (int)ceil(Measure(g, STYLE_NAME[k], f).Width) + S(16); total += segW[k]; }
+        delete f;
+        int px = rightLimit - total - S(6);
+        if (px > S(230)) {   // keep the style pill whenever it fits after the title
+            RectF pill((REAL)px, (REAL)y, (REAL)total, (REAL)h);
+            SolidBrush pb(Color(255, 24, 26, 30)); g.FillRectangle(&pb, pill); Pen pp(C_BTNLINE, 1.f); g.DrawRectangle(&pp, pill.X + 0.5f, pill.Y + 0.5f, pill.Width - 1, pill.Height - 1);
+            int sx = px + S(2);
+            for (int k = 0; k < 3; k++) {
+                RECT r{sx, y + S(2), sx + segW[k], y + h - S(2)};
+                bool on = cur == k && g_set.mapImage.empty();
+                POINT c; GetCursorPos(&c); ScreenToClient(g_hwnd, &c); bool hov = PtInRect(&r, c);
+                RectF seg((REAL)r.left, (REAL)r.top, (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
+                if (on) { SolidBrush sb(Color(255, (BYTE)(140 * 0.30), (BYTE)(220 * 0.30), (BYTE)(255 * 0.30))); g.FillRectangle(&sb, seg); Pen sp(Color(255, 140, 220, 255), 1.6f); g.DrawRectangle(&sp, seg.X + 0.5f, seg.Y + 0.5f, seg.Width - 1, seg.Height - 1); }
+                else if (hov) { SolidBrush sb(Color(255, 66, 68, 72)); g.FillRectangle(&sb, seg); }
+                TextC(g, STYLE_NAME[k], seg, 9.5f, on ? Color(255, 140, 220, 255) : C_BTNTEXT, true);
+                g_btns.push_back({r, ids[k], STYLE_NAME[k], tips[k], on});
+                sx += segW[k];
+            }
+            rightLimit = px - S(8);
+        }
+    }
+    // left: title + compact live status / coords pill
+    std::wstring title = g_miniMode ? Fmt(L"MMQ Isle %ls", APP_VER) : Fmt(L"MMQ: The Isle Edition  %ls", APP_VER);
+    Font* tf = MkFont(g_miniMode ? 9.5f : 11.5f, true); float tw = Measure(g, title, tf).Width; delete tf;
+    Text(g, title, (float)S(10), (float)(th - S(18)) / 2.f, g_miniMode ? 9.5f : 11.5f, Color(255, 226, 228, 232), true, false);
+    if (!g_miniMode) {
+        std::wstring st;
+        if (g_hasPos) st = Fmt(L"X %.0f   Y %.0f   Z %.0f", g_px, g_py, g_pz) + (g_heading >= 0 ? Fmt(L"   %ls %.0f\u00B0", CompassPoint(g_heading), g_heading) : L"");
+        else st = L"No position yet";
+        if (g_demo) st += L"   \u2022  DEMO";
+        int pins = 0; for (auto& p : g_pins) if (p.kind != PK_RALLY) pins++;
+        if (pins) st += Fmt(L"   \u2022  %d pin%ls", pins, pins == 1 ? L"" : L"s");
+        Font* sf = MkFont(9.5f); float sw = Measure(g, st, sf).Width; delete sf;
+        float px = S(10) + tw + S(14), pw = sw + S(18), ph = (REAL)(th - S(12));
+        if (px + pw < rightLimit) {
+            SolidBrush sb(Color(255, 24, 26, 30)); g.FillRectangle(&sb, px, (REAL)S(6), pw, ph); Pen sp(Color(255, 60, 62, 70), 1.f); g.DrawRectangle(&sp, px + 0.5f, (REAL)S(6) + 0.5f, pw - 1, ph - 1);
+            TextC(g, st, RectF(px, (REAL)S(6), pw, ph), 9.5f, g_hasPos ? Color(255, 150, 222, 210) : C_DIM, false);
+        }
+    }
 }
 
 static void DrawBottomBar(Graphics& g, RECT cr) {
@@ -1079,62 +1236,58 @@ static void DrawBottomBar(Graphics& g, RECT cr) {
     int bh = BottomBarH(), top = cr.bottom - bh;
     SolidBrush bar(C_BAR); g.FillRectangle(&bar, 0, top, cr.right, bh);
     Pen line(Color(255, 40, 42, 48), 1.f); g.DrawLine(&line, 0, top, cr.right, top);
-    int x = S(6), h = bh - S(8), y = top + S(4);
+    int h = bh - S(10), y = top + S(5), gap = S(5);
+    // right cluster: zoom out, zoom %, zoom in, Center, Fit
     double fit = FitScale(); int zpct = (int)lround(g_scale / fit * 100);
-    std::vector<UiBtn> bs;
-    bs.push_back({B_LAYERS, L"Layers", L"Map layers: POIs, water, sanctuaries, migration zones, dinosaur / AI food spawns, pins, packmates", Color(255, 255, 196, 0), g_showLayers, 0});
-    bs.push_back({B_QUESTS, L"Quests", L"Quests & Survival Goals (placeholder for future Isle objectives, mutations and diet goals)", Color(255, 120, 230, 160), g_showQuests, 0});
-    bs.push_back({B_PACK, g_room ? L"Pack \u25CF" : L"Pack", L"Join or create an encrypted pack room to see friends live", Color(255, 255, 130, 140), g_room != nullptr, 0});
-    bs.push_back({B_MAPCTL, L"Map Control", L"Controls: numpad on/off, global Ctrl+Alt hotkeys, follow, click-through, always on top", Color(255, 170, 170, 180), g_set.numpad, 0});
-    bs.push_back({B_ZOOM, Fmt(L"Zoom %d%%", zpct), L"Zoom in (click). Right-click this button to zoom out. Mouse wheel zooms at the cursor; Num+ / Num-.", Color(255, 120, 190, 255), false, 0});
-    std::wstring mk = Fmt(L"Markers: %ls %d%%", g_set.markerTrack ? L"Track" : L"Fixed", g_set.sizePlayer);
-    bs.push_back({B_MARKERS, mk, L"Marker sizes: player, packmates, POIs, pins; Fixed screen size or Track zoom (Num7 smaller / Num1 bigger)", Color(255, 90, 215, 215), g_set.markerTrack, 0});
-    bs.push_back({B_CENTER, L"Center", L"Center the map on your position (Num5)", Color(255, 200, 200, 210), false, 0});
-    bs.push_back({B_FOLLOW, L"Follow", L"Keep the map centered on you", Color(255, 150, 235, 170), g_set.follow, 0});
-    bs.push_back({B_TRAIL, L"Trail", L"Breadcrumb trail of where you have been", C_TEAL, g_set.trail, 0});
-    bs.push_back({B_ROSTER, L"Roster", L"Show/hide the pack roster panel", Color(255, 255, 170, 90), g_set.roster, 0});
-    bs.push_back({B_FOOD, L"Food", L"Food / AI spawns: boars, deer, goats, frogs, plants and more. Click to show or hide.", Color(255, 255, 140, 110), g_set.showSpawns, 0});
+    std::vector<UiBtn> right;
+    if (cr.right >= S(420)) right.push_back({B_CENTER, L"Center", L"Center the map on your position (Num5)", Color(255, 200, 200, 210), false, 0});
+    right.push_back({B_MC_ZIN, L"+", L"Zoom in (Num+)", Color(255, 120, 190, 255), false, 0});
+    if (cr.right >= S(500)) right.push_back({B_ZOOM, Fmt(L"%d%%", zpct), L"Zoom level. Click to zoom in, right-click to zoom out.", Color(255, 120, 190, 255), false, 0});
+    right.push_back({B_MC_ZOUT, L"\u2212", L"Zoom out (Num-)", Color(255, 120, 190, 255), false, 0});
+    if (cr.right >= S(640)) right.insert(right.begin(), {B_FIT, L"Fit", L"Show the whole map (also Menu > View)", Color(255, 200, 200, 210), false, 0});
+    int rx = cr.right - S(6);
+    PlaceRow(g, right, rx, y, h, -1, 10.f, S(4));
+    int limit = rx - S(8);
+    // left: Layers panel button + one chip per core layer
+    int x = S(6);
+    std::vector<UiBtn> lb; lb.push_back({B_LAYERS, L"Layers", L"Layers panel: every layer with its color, size and opacity", C_GOLD, g_showLayers, 1});
+    PlaceRow(g, lb, x, y, h, +1, 10.f, gap);
+    bool compact = false;
     {
-        int cur = std::clamp(g_set.mapStyle, 0, 2);
-        bs.push_back({B_STYLE, std::wstring(L"Map: ") + (g_set.mapImage.empty() ? STYLE_NAME[cur] : L"Custom"), L"Map style: click to cycle VulnonaMAP Detailed -> IsleMaps Light (clean) -> IsleMaps Dark (night). Right-click to choose from a list.", Color(255, 140, 220, 255), cur != 0, 0});
+        Font* f = MkFont(10.f, true); int need = 0;
+        for (int i = 0; i < 8; i++) need += (int)ceil(Measure(g, LYCHIP[CHIP_LAYERS[i]], f).Width) + S(16) + S(14) + gap;
+        delete f;
+        compact = x + need > limit;
     }
-    bs.push_back({B_LOCK, g_set.clickThrough ? L"Locked" : L"Lock", L"Click-through lock: when locked, mouse clicks pass through the map to the game", Color(255, 255, 140, 140), g_set.clickThrough, 0});
-    bs.push_back({B_MENU, L"Menu", L"All settings: opacity, layers, sizes, hotkeys, maps", Color(255, 200, 200, 210), false, 0});
-    if (!g_map) bs.push_back({B_DL, L"Get map", L"Download the Gateway basemap from VulnonaMAP (personal use)", C_GOLD, false, 0});
-    PlaceRow(g, bs, x, y, h, +1, 10.f, S(4));
-    {   // Demo sits by itself at the far right end of the bottom bar, away from the main controls
-        std::vector<UiBtn> dm; dm.push_back({B_DEMO, g_demo ? L"Demo \u25A0" : L"Demo", L"Demo / Simulator: fake a walk so you can try everything without The Isle", C_TEAL, g_demo, 0});
-        int rx = cr.right - S(6); PlaceRow(g, dm, rx, y, h, -1, 10.f, S(4));
-    }
-}
-
-static void DrawRightStrip(Graphics& g, RECT m) {
-    g_stripRects.clear();
-    if (g_miniMode || !g_set.rightStrip) return;
-    struct E { int id; const wchar_t* label; bool on; Color col; const wchar_t* tip; };
-    E es[] = {
-        {B_RS_POI, L"POIs", g_set.showLocations, Color(255, 255, 226, 150), L"Points of interest: Gateway place names"},
-        {B_RS_WATER, L"Water", g_set.showWater, Color(255, 110, 195, 255), L"Water sources: lakes, ponds, rivers"},
-        {B_RS_SANCT, L"Sanctuaries", g_set.showSanct, Color(255, 120, 220, 140), L"Sanctuary zones"},
-        {B_RS_MIGR, L"Migration", g_set.showMigr, Color(255, 200, 160, 255), L"Migration zones"},
-        {B_RS_SPAWN, L"Food", g_set.showSpawns, Color(255, 255, 140, 110), L"Food / AI spawns: animals (meat: boar, deer, goat...), plants, minerals"},
-        {B_RS_PINS, L"Pins", g_set.showPins, Color(255, 255, 214, 48), L"Your custom pins and rally pings"},
-        {B_RS_PACK, L"Packmates", g_set.showPack, Color(255, 255, 150, 210), L"Packmate markers and trails"},
-    };
-    int h = S(19), w = S(84), x = m.right - w - S(8), y = m.top + S(8);
-    for (auto& e : es) {
+    for (int i = 0; i < 8; i++) {
+        int ly = CHIP_LAYERS[i]; bool on = LayerOn(ly); Color c = LySwatch(ly);
+        std::wstring label = compact ? L"" : LYCHIP[ly];
+        Font* f = MkFont(10.f, true); int w = compact ? S(22) : (int)ceil(Measure(g, label, f).Width) + S(16) + S(14); delete f;
+        if (x + w > limit) break;
         RECT r{x, y, x + w, y + h};
-        UiBtn b{e.id, e.label, e.tip, e.col, e.on, 0};
-        DrawMmqButton(g, r, b, 9.5f);
-        if (!e.on) { SolidBrush dim(Color(120, 13, 14, 17)); g.FillRectangle(&dim, (REAL)r.left, (REAL)r.top, (REAL)w, (REAL)h); }
-        g_btns.push_back({r, e.id, e.label, e.tip, e.on});
-        y += h + S(3);
+        POINT cur; GetCursorPos(&cur); ScreenToClient(g_hwnd, &cur); bool hov = PtInRect(&r, cur) && !g_set.clickThrough;
+        Color bg = on ? Color(255, (BYTE)(c.GetR() * 0.30), (BYTE)(c.GetG() * 0.30), (BYTE)(c.GetB() * 0.30)) : C_BTN;
+        if (hov) bg = Color(255, std::min(255, bg.GetR() + 30), std::min(255, bg.GetG() + 30), std::min(255, bg.GetB() + 30));
+        SolidBrush bb(bg); g.FillRectangle(&bb, (REAL)r.left, (REAL)r.top, (REAL)w, (REAL)h);
+        Pen border(on ? c : C_BTNLINE, on ? 1.6f : 1.f); g.DrawRectangle(&border, (REAL)r.left + 0.5f, (REAL)r.top + 0.5f, (REAL)w - 1, (REAL)h - 1);
+        float ds = 9 * g_dpi, dx = (float)r.left + S(8), dy = (float)r.top + (h - ds) / 2.f;
+        if (compact) dx = (float)r.left + (w - ds) / 2.f;
+        if (on) { SolidBrush d(c); g.FillEllipse(&d, dx, dy, ds, ds); Pen o(Color(255, 0, 0, 0), 1.f); g.DrawEllipse(&o, dx, dy, ds, ds); }
+        else { Pen d(Color(255, 110, 110, 110), 1.3f); g.DrawEllipse(&d, dx, dy, ds, ds); }
+        if (!compact) {
+            RectF tr(dx + ds + S(5), (REAL)r.top, (REAL)(r.right - (dx + ds + S(5))), (REAL)h);
+            Font* ff = MkFont(10.f, true); StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentCenter);
+            SolidBrush tb(on ? c : Color(255, 150, 150, 150)); g.DrawString(label.c_str(), -1, ff, tr, &sf, &tb); delete ff;
+        }
+        std::wstring tip = std::wstring(LYNAME[ly]) + (on ? L" (shown)" : L" (hidden)") + L"\n" + LAYER_HINT;
+        if (ly == LY_SECONDARY) tip += std::wstring(L"\nMode: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto");
+        g_btns.push_back({r, B_CHIP0 + i, LYCHIP[ly], tip, on});
+        x += w + gap;
     }
-    RECT all{x, y + S(3), x + w, y + S(3) + h};
-    UiBtn lb{B_LAYERS, L"Layers \u25be", L"Open the Layers panel (all layers + sizes)", C_GOLD, g_showLayers, 1};
-    DrawMmqButton(g, all, lb, 9.5f); g_btns.push_back({all, B_LAYERS, lb.label, lb.tip, lb.lit});
+    if (!g_map) { std::vector<UiBtn> dl; dl.push_back({B_DL, L"Get map", L"Download the Gateway basemap from VulnonaMAP", C_GOLD, false, 0}); if (x + S(80) < limit) PlaceRow(g, dl, x, y, h, +1, 10.f, gap); }
 }
 
+static void DrawRightStrip(Graphics& g, RECT m) { (void)g; (void)m; g_stripRects.clear(); }   // v0.1.4: removed, the bottom bar is the one home for layer toggles
 static void DrawMiniControls(Graphics& g, RECT m) {
     if (!g_miniMode || !g_set.miniControls) return;
     float k = g_set.miniCtrlScale / 100.f;
@@ -1163,7 +1316,7 @@ static void DrawRoster(Graphics& g, RECT m) {
     Text(g, title, (float)x + S(8), (float)y + S(4), 10.5f, C_ACCENT, true, false);
     ULONGLONG now = GetTickCount64();
     int ry = y + S(24);
-    if (ps.empty()) { Text(g, g_room ? L"Waiting for packmates..." : L"No pack yet. Click Pack.", (float)x + S(8), (float)ry + S(4), 9.5f, C_DIM, false, false); return; }
+    if (ps.empty()) { Text(g, g_room ? L"Waiting for packmates..." : L"No pack yet. Menu > Pack / Sync.", (float)x + S(8), (float)ry + S(4), 9.5f, C_DIM, false, false); return; }
     for (auto* p : ps) {
         Color c = PEERCOL[p->col % 8];
         SolidBrush b(c); g.FillEllipse(&b, x + S(8), ry + S(6), S(11), S(11)); Pen rb(Color(255, 0, 0, 0), 1.4f); g.DrawEllipse(&rb, x + S(8), ry + S(6), S(11), S(11));
@@ -1184,15 +1337,13 @@ static void DrawRoster(Graphics& g, RECT m) {
 static void DrawStatus(Graphics& g, RECT cr) {
     if (StatusH() == 0) return;
     int sh = StatusH(), top = cr.bottom - BottomBarH() - sh;
-    SolidBrush bar(Color(255, 16, 17, 21)); g.FillRectangle(&bar, 0, top, cr.right, sh);
+    SolidBrush bar(Color(240, 14, 16, 18)); g.FillRectangle(&bar, 0, top, cr.right, sh);
     Pen line(Color(255, 40, 42, 48), 1.f); g.DrawLine(&line, 0, top, cr.right, top);
     ULONGLONG now = GetTickCount64();
     std::wstring l1;
-    if (g_hasPos) {
-        l1 = Fmt(L"You: X %.0f  Y %.0f  Z %.0f", g_px, g_py, g_pz);
-        if (g_heading >= 0) l1 += Fmt(L"   %ls %.0f\u00B0", CompassPoint(g_heading), g_heading);
-        l1 += L"   " + FmtAge(now - g_posTime) + L" ago";
-    } else l1 = L"No position yet. In game: Tab, click Asset Location. Or click Demo.";
+    if (g_hasPos) l1 = L"Position updated " + FmtAge(now - g_posTime) + L" ago";
+    else l1 = L"No position yet. In game: Tab, click Asset Location.";
+    l1 += std::wstring(L"      ") + LAYER_HINT;
     std::wstring l2; bool tgt = false;
     double tx, ty; std::wstring tn;
     if (TargetPos(tx, ty, tn) && g_hasPos) {
@@ -1261,67 +1412,280 @@ static void DrawHelp(Graphics& g, RECT cr) {
 }
 
 // ---- v1.1 panels: Layers (Tarkov MMQ style drop-down) and Quests & Survival Goals placeholder ----
+
 struct PanelRow { RECT r; int id; std::wstring label; int check; Color col; bool header; };   // check: -1 none, 0 off, 1 on
 static std::vector<PanelRow> g_panelRows;
 static RECT g_layersRect{}, g_questsRect{};
 
 static void PanelBox(Graphics& g, RECT r) {
-    SolidBrush bg(Color(246, 16, 18, 22)); g.FillRectangle(&bg, (REAL)r.left, (REAL)r.top, (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
-    Pen p(Color(255, 90, 92, 100), 1.f); g.DrawRectangle(&p, (REAL)r.left + 0.5f, (REAL)r.top + 0.5f, (REAL)(r.right - r.left - 1), (REAL)(r.bottom - r.top - 1));
+    SolidBrush bg(Color(248, 22, 24, 28)); g.FillRectangle(&bg, (REAL)r.left, (REAL)r.top, (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
+    Pen p(Color(255, 120, 120, 128), 1.f); g.DrawRectangle(&p, (REAL)r.left + 0.5f, (REAL)r.top + 0.5f, (REAL)(r.right - r.left - 1), (REAL)(r.bottom - r.top - 1));
 }
 static void DrawCheck(Graphics& g, float x, float y, int on, Color col) {
-    float bs = 12 * g_dpi; Pen cp(Color(255, 170, 172, 180), 1.2f); g.DrawRectangle(&cp, x, y, bs, bs);
-    if (on) { Pen ck(col, 2.f); g.DrawLine(&ck, x + 2.f, y + bs * 0.5f, x + bs * 0.42f, y + bs - 2.5f); g.DrawLine(&ck, x + bs * 0.42f, y + bs - 2.5f, x + bs - 1.5f, y + 2.f); }
+    float bs = 13 * g_dpi;
+    Pen cp(Color(255, 170, 170, 176), 1.2f); g.DrawRectangle(&cp, x, y, bs, bs); (void)col;
+    if (on) { Pen ck(Color(255, 130, 240, 140), 2.f); g.DrawLine(&ck, x + 2.5f, y + bs * 0.52f, x + bs * 0.42f, y + bs - 3.f); g.DrawLine(&ck, x + bs * 0.42f, y + bs - 3.f, x + bs - 2.f, y + 2.5f); }
 }
+static void DrawSwatch(Graphics& g, float x, float y, float w, float h, Color c) {
+    FillRound(g, RectF(x, y, w, h), 3 * g_dpi, c, Color(255, 10, 10, 12));
+    Pen hi(Color(90, 255, 255, 255), 1.f); g.DrawLine(&hi, x + 2, y + 1.5f, x + w - 2, y + 1.5f);
+}
+static void DrawGear(Graphics& g, float cx, float cy, float r, Color c) {
+    Pen p(c, 1.5f * g_dpi);
+    g.DrawEllipse(&p, cx - r * 0.62f, cy - r * 0.62f, r * 1.24f, r * 1.24f);
+    for (int i = 0; i < 8; i++) { float a = i * 3.14159265f / 4; g.DrawLine(&p, cx + cos(a) * r * 0.62f, cy + sin(a) * r * 0.62f, cx + cos(a) * r, cy + sin(a) * r); }
+    SolidBrush b(c); g.FillEllipse(&b, cx - r * 0.2f, cy - r * 0.2f, r * 0.4f, r * 0.4f);
+}
+
+// panel row ids: 1400+ly toggle, 1420+ly customize (swatch / gear), 1440+i extra toggles
+enum { PR_TOGGLE = 1400, PR_EDIT = 1420, PR_ANIMAL = 1440, PR_PLANT, PR_MINERAL, PR_GRID, PR_PTRAILS, PR_SECMODE, PR_RESETALL, PR_CLOSE };
+
 static void DrawLayersPanel(Graphics& g, RECT cr) {
     g_panelRows.clear();
     if (!g_showLayers || g_miniMode) return;
     RECT anchor{}; bool found = false;
-    for (auto& b : g_btns) if (b.id == B_LAYERS && (!found || b.r.top > anchor.top)) { anchor = b.r; found = true; }
-    int w = S(300), rh = S(22);
-    struct R { int id; std::wstring label; int check; Color col; bool header; };
-    auto pct = [](int v) { return std::to_wstring(v) + L"%"; };
-    std::vector<R> rows = {
-        {0, L"Layers (on / off)", -1, C_GOLD, true},
-        {IDM_LP_POI, L"Points of interest (primary regions)", g_set.showLocations, Color(255, 255, 226, 150), false},
-        {IDM_LP_WATER, L"Water sources", g_set.showWater, Color(255, 110, 195, 255), false},
-        {IDM_LP_SANCT, L"Sanctuaries", g_set.showSanct, Color(255, 120, 220, 140), false},
-        {IDM_LP_MIGR, L"Migration zones", g_set.showMigr, Color(255, 200, 160, 255), false},
-        {IDM_LP_SPAWN, Fmt(L"Food / AI spawns (%d)", (int)g_spawns.size()), g_set.showSpawns, Color(255, 255, 140, 110), false},
-        {IDM_SEC_CYCLE, std::wstring(L"Secondary regions: ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto") + L"   (click to change)", -1, Color(255, 255, 226, 150), false},
-        {IDM_LP_SP_ANIMAL, L"      Animals (meat: deer, boar, goat...)", g_set.spawnAnimal, Color(255, 255, 120, 90), false},
-        {IDM_LP_SP_PLANT, L"      Plants (fruit, vegetables, mushrooms)", g_set.spawnPlant, Color(255, 150, 235, 90), false},
-        {IDM_LP_SP_MINERAL, L"      Minerals (salt rocks)", g_set.spawnMineral, Color(255, 225, 225, 235), false},
-        {IDM_LP_PINS, L"Custom pins & rally pings", g_set.showPins, C_GOLD, false},
-        {IDM_LP_PACK, L"Packmates", g_set.showPack, Color(255, 255, 150, 210), false},
-        {IDM_LP_PTRAILS, L"Packmate trails", g_set.peerTrails, Color(255, 255, 150, 210), false},
-        {IDM_LP_GRID, L"Coordinate grid", g_set.showGrid, C_BTNTEXT, false},
-        {IDM_LP_STRIP, L"Right-edge layer buttons", g_set.rightStrip, C_BTNTEXT, false},
-        {0, L"Sizes (click to change)", -1, C_GOLD, true},
-        {IDM_LP_POIBIG, L"POI icon & label size:  " + pct(g_set.sizePoi) + L"     [ + ]", -1, Color(255, 255, 226, 150), false},
-        {IDM_LP_POISMALL, L"POI icon & label size:  smaller   [ \u2212 ]", -1, Color(255, 255, 226, 150), false},
-        {B_MARKERS, L"All marker sizes & scaling:  Markers menu \u25b8", -1, Color(255, 90, 215, 215), false},
-    };
-    int h = S(8) + rh * (int)rows.size() + S(4);
-    int x, y;
-    bool fromBottom = anchor.top > cr.bottom / 2;
-    if (fromBottom) { x = anchor.left; y = anchor.top - h - S(2); }
-    else { x = anchor.right - w; y = anchor.bottom + S(2); }
+    for (auto& b : g_btns) if (b.id == B_LAYERS) { anchor = b.r; found = true; }
+    int w = S(392), rh = S(26), head = S(34), foot = S(30);
+    int rowsN = LY_COUNT + 4;
+    int h = head + rh * rowsN + foot;
+    int x = found ? anchor.left : S(6);
+    int y = (found ? anchor.top : cr.bottom - BottomBarH()) - h - S(4);
     if (x + w > cr.right - S(4)) x = cr.right - S(4) - w; if (x < S(4)) x = S(4);
-    if (y < TopBarH()) y = TopBarH();
+    int avail = (found ? anchor.top : cr.bottom) - TopBarH() - S(8);
+    if (h > avail) { rh = std::max(S(18), (avail - head - foot) / rowsN); h = head + rh * rowsN + foot; y = (found ? anchor.top : cr.bottom - BottomBarH()) - h - S(4); }
+    if (y < TopBarH() + S(2)) y = TopBarH() + S(2);
     g_layersRect = {x, y, x + w, y + h};
     PanelBox(g, g_layersRect);
-    int ry = y + S(4);
-    for (auto& r : rows) {
-        RECT rr{x + S(4), ry, x + w - S(4), ry + rh};
-        if (r.header) { Text(g, r.label, (float)rr.left + S(6), (float)ry + S(3), 10.f, r.col, true, false); }
-        else {
-            if (r.check >= 0) DrawCheck(g, (float)rr.left + S(6), (float)ry + (rh - S(12)) / 2.f, r.check, Color(255, 120, 230, 120));
-            Text(g, r.label, (float)rr.left + S(r.check >= 0 ? 26 : 8), (float)ry + S(3), 10.f, r.check == 0 ? C_DIM : r.col, false, false);
-            g_panelRows.push_back({rr, r.id, r.label, r.check, r.col, false});
+    // header
+    Text(g, L"Layers", (float)x + S(12), (float)y + S(8), 12.f, C_GOLD, true, false);
+    Text(g, L"on / off    color    size    opacity", (float)x + S(62), (float)y + S(11), 9.f, C_DIM, false, false);
+    RECT cb{x + w - S(28), y + S(7), x + w - S(8), y + S(27)};
+    UiBtn xb{B_LAYERS, L"\u2715", L"Close Layers", C_BTNTEXT, false, 2}; DrawMmqButton(g, cb, xb, 9.f);
+    g_panelRows.push_back({cb, PR_CLOSE, L"", -1, C_BTNTEXT, false});
+    Pen sep(Color(255, 44, 48, 56), 1.f); g.DrawLine(&sep, x + S(8), y + head - S(2), x + w - S(8), y + head - S(2));
+    int ry = y + head;
+    const int order[LY_COUNT] = {LY_SANCT, LY_MIGR, LY_WATER, LY_FOOD, LY_REGION, LY_SECONDARY, LY_POI, LY_PACK, LY_TRAIL, LY_PLAYER};
+    auto drawRow = [&](int ly, const std::wstring& name, int indent, bool canToggle) {
+        RECT rr{x + S(6), ry, x + w - S(6), ry + rh};
+        POINT cur; GetCursorPos(&cur); ScreenToClient(g_hwnd, &cur);
+        if (PtInRect(&rr, cur)) { SolidBrush hb(Color(255, 26, 29, 35)); g.FillRectangle(&hb, (REAL)rr.left, (REAL)rr.top, (REAL)(rr.right - rr.left), (REAL)rh); }
+        int on = canToggle ? (LayerOn(ly) ? 1 : 0) : -1;
+        float cy = (float)ry + rh / 2.f;
+        if (canToggle) { DrawCheck(g, (float)rr.left + S(6 + indent), cy - S(13) / 2.f, on, Color(255, 120, 230, 120));
+            RECT ck{rr.left, ry, rr.left + S(26 + indent), ry + rh}; g_panelRows.push_back({ck, PR_TOGGLE + ly, name, on, LySwatch(ly), false}); }
+        Color sw = LySwatch(ly);
+        float sx = (float)rr.left + S(30 + indent), sww = 22 * g_dpi, swh = 14 * g_dpi;
+        DrawSwatch(g, sx, cy - swh / 2, sww, swh, sw);
+        RECT sr{(LONG)sx - S(3), ry, (LONG)(sx + sww) + S(3), ry + rh}; g_panelRows.push_back({sr, PR_EDIT + ly, name, -1, sw, false});
+        std::wstring label = name;
+        if (ly == LY_SECONDARY) label += std::wstring(L"   \u00B7  ") + (g_set.secondaryRegions == 1 ? L"On" : g_set.secondaryRegions == 2 ? L"Off" : L"Auto");
+        bool customized = g_ly[ly].hasCol || g_ly[ly].size != 100 || g_ly[ly].opacity != 100;
+        Text(g, label, sx + sww + S(8), cy - S(8), 10.f, on == 0 ? C_DIM : C_TEXT, false, false);
+        std::wstring meta = Fmt(L"%d%%   %d%%", g_ly[ly].size, g_ly[ly].opacity) + (customized ? L"" : L"");
+        Font* mf = MkFont(9.f); float mw = Measure(g, meta, mf).Width; delete mf;
+        float gx = (float)rr.right - S(22);
+        Text(g, meta, gx - S(10) - mw, cy - S(7), 9.f, customized ? C_ACCENT : C_DIM, false, false);
+        RECT gr{(LONG)gx - S(6), ry, rr.right, ry + rh};
+        bool gh = PtInRect(&gr, cur);
+        DrawGear(g, gx + S(4), cy, 6.5f * g_dpi, gh ? C_GOLD : Color(255, 170, 176, 186));
+        g_panelRows.push_back({gr, PR_EDIT + ly, name, -1, sw, false});
+        // clicking the name also opens customize
+        RECT nr{(LONG)(sx + sww) + S(4), ry, (LONG)(gx - S(10) - mw), ry + rh}; g_panelRows.push_back({nr, PR_EDIT + ly, name, -1, sw, false});
+        ry += rh;
+    };
+    for (int k = 0; k < LY_COUNT; k++) {
+        int ly = order[k];
+        drawRow(ly, LYNAME[ly], 0, ly != LY_PLAYER);
+        if (ly == LY_FOOD) {
+            struct E { int id; const wchar_t* n; bool on; Color c; } es[] = {{PR_ANIMAL, L"Animals (boar, deer, goat...)", g_set.spawnAnimal, Color(255, 255, 120, 90)}, {PR_PLANT, L"Plants (fruit, mushrooms...)", g_set.spawnPlant, Color(255, 150, 235, 90)}, {PR_MINERAL, L"Minerals (salt rocks)", g_set.spawnMineral, Color(255, 225, 225, 235)}};
+            for (auto& e : es) {
+                RECT rr{x + S(6), ry, x + w - S(6), ry + rh};
+                DrawCheck(g, (float)rr.left + S(24), (float)ry + (rh - S(13)) / 2.f, e.on, Color(255, 120, 230, 120));
+                SolidBrush d(e.c); g.FillEllipse(&d, (REAL)rr.left + S(48), (REAL)ry + rh / 2.f - S(4), (REAL)S(8), (REAL)S(8));
+                Text(g, e.n, (float)rr.left + S(62), (float)ry + rh / 2.f - S(8), 9.5f, e.on ? C_TEXT : C_DIM, false, false);
+                g_panelRows.push_back({rr, e.id, e.n, e.on, e.c, false});
+                ry += rh;
+            }
         }
+    }
+    {   // grid + packmate trails
+        struct E { int id; const wchar_t* n; bool on; } es[] = {{PR_GRID, L"Coordinate grid", g_set.showGrid}, {PR_PTRAILS, L"Packmate trails", g_set.peerTrails}};
+        // these two share the footer area? No: put them as compact row in footer left? Keep simple: they were counted in rowsN (4 = 3 food + 1 combined)
+        RECT rr{x + S(6), ry, x + w / 2, ry + rh};
+        DrawCheck(g, (float)rr.left + S(6), (float)ry + (rh - S(13)) / 2.f, es[0].on, Color(255, 120, 230, 120));
+        Text(g, es[0].n, (float)rr.left + S(26), (float)ry + rh / 2.f - S(8), 9.5f, es[0].on ? C_TEXT : C_DIM, false, false);
+        g_panelRows.push_back({rr, PR_GRID, es[0].n, es[0].on, C_TEXT, false});
+        RECT r2{x + w / 2, ry, x + w - S(6), ry + rh};
+        DrawCheck(g, (float)r2.left + S(6), (float)ry + (rh - S(13)) / 2.f, es[1].on, Color(255, 120, 230, 120));
+        Text(g, es[1].n, (float)r2.left + S(26), (float)ry + rh / 2.f - S(8), 9.5f, es[1].on ? C_TEXT : C_DIM, false, false);
+        g_panelRows.push_back({r2, PR_PTRAILS, es[1].n, es[1].on, C_TEXT, false});
         ry += rh;
     }
+    g.DrawLine(&sep, x + S(8), ry + S(1), x + w - S(8), ry + S(1));
+    Text(g, LAYER_HINT, (float)x + S(12), (float)ry + S(8), 9.f, C_DIM, false, false);
+    std::wstring ra = L"Reset all";
+    Font* rf = MkFont(9.f, true); int rw = (int)Measure(g, ra, rf).Width + S(16); delete rf;
+    RECT rb{x + w - rw - S(8), ry + S(5), x + w - S(8), y + h - S(5)};
+    UiBtn rbb{0, ra, L"Reset every layer to its default color, size and opacity", C_BTNTEXT, false, 0}; DrawMmqButton(g, rb, rbb, 9.f);
+    g_panelRows.push_back({rb, PR_RESETALL, ra, -1, C_TEXT, false});
+}
+
+// ---------------------------------------------------------------- v0.1.4 Customize Layer popup
+static int g_editLayer = -1; static int g_startEdit = -1; static bool g_dumpLayout = false;
+static RECT g_editRect{}; static POINT g_editAnchor{};
+struct EdHit { RECT r; int id; };
+static std::vector<EdHit> g_edHits;
+enum { ED_SWATCH0 = 1, ED_DEFAULT = 40, ED_HEX, ED_SIZE_SL, ED_OP_SL, ED_SIZEP0 = 50, ED_OPP0 = 60, ED_SEC_AUTO = 70, ED_SEC_ON, ED_SEC_OFF, ED_RESET, ED_CLOSE, ED_VISIBLE };
+static bool g_hexFocus = false; static std::wstring g_hexBuf;
+static int g_edDrag = 0;   // 1 size, 2 opacity
+static RECT g_sizeTrack{}, g_opTrack{};
+
+static void OpenLayerEditor(int ly, POINT anchor) { g_editLayer = ly; g_editAnchor = anchor; g_hexFocus = false; g_hexBuf = LyHex(LySwatch(ly)).substr(1); g_showQuests = false; }
+static void CloseLayerEditor() { if (g_editLayer >= 0) SaveSettings(); g_editLayer = -1; g_hexFocus = false; g_edDrag = 0; }
+
+static void DrawSlider(Graphics& g, RECT track, int val, int lo, int hi, Color c) {
+    float y = (track.top + track.bottom) / 2.f, x0 = (float)track.left, x1 = (float)track.right;
+    float t = (float)(val - lo) / (float)(hi - lo); float kx = x0 + (x1 - x0) * t;
+    FillRound(g, RectF(x0, y - 2.5f * g_dpi, x1 - x0, 5 * g_dpi), 2.5f * g_dpi, Color(255, 44, 48, 56), Color(0, 0, 0, 0));
+    FillRound(g, RectF(x0, y - 2.5f * g_dpi, std::max(1.f, kx - x0), 5 * g_dpi), 2.5f * g_dpi, c, Color(0, 0, 0, 0));
+    float kr = 7 * g_dpi;
+    SolidBrush kb(Color(255, 236, 238, 242)); g.FillEllipse(&kb, kx - kr, y - kr, 2 * kr, 2 * kr);
+    Pen kp(c, 2.f); g.DrawEllipse(&kp, kx - kr, y - kr, 2 * kr, 2 * kr);
+}
+static void DrawLayerEditor(Graphics& g, RECT cr) {
+    g_edHits.clear();
+    if (g_editLayer < 0 || g_miniMode) return;
+    int ly = g_editLayer;
+    int w = S(392), h = S(ly == LY_SECONDARY ? 318 : 286);
+    int x = g_editAnchor.x - w / 2, y = g_editAnchor.y - h - S(8);
+    if (g_editAnchor.y < cr.bottom / 2) y = g_editAnchor.y + S(8);
+    if (x + w > cr.right - S(6)) x = cr.right - S(6) - w; if (x < S(6)) x = S(6);
+    if (y < TopBarH() + S(4)) y = TopBarH() + S(4);
+    if (y + h > cr.bottom - S(4)) y = cr.bottom - S(4) - h;
+    g_editRect = {x, y, x + w, y + h};
+    Color accent = LySwatch(ly);
+    SolidBrush eb(Color(248, 22, 24, 28)); g.FillRectangle(&eb, (REAL)x, (REAL)y, (REAL)w, (REAL)h);
+    Pen ep(Color(255, accent.GetR(), accent.GetG(), accent.GetB()), 1.6f); g.DrawRectangle(&ep, (REAL)x + 0.5f, (REAL)y + 0.5f, (REAL)w - 1, (REAL)h - 1);
+    // title
+    DrawSwatch(g, (float)x + S(12), (float)y + S(12), 18 * g_dpi, 14 * g_dpi, accent);
+    Text(g, std::wstring(L"Customize Layer: ") + LYNAME[ly], (float)x + S(38), (float)y + S(9), 11.5f, C_TEXT, true, false);
+    RECT cb{x + w - S(28), y + S(8), x + w - S(8), y + S(28)};
+    UiBtn xb{0, L"\u2715", L"Close", C_BTNTEXT, false, 2}; DrawMmqButton(g, cb, xb, 9.f);
+    g_edHits.push_back({cb, ED_CLOSE});
+    int cy = y + S(38);
+    // color
+    Text(g, L"Color", (float)x + S(12), (float)cy, 10.f, C_DIM, true, false);
+    cy += S(18);
+    int sw = S(22), gap = S(5), sx = x + S(12);
+    {   // default swatch
+        RECT r{sx, cy, sx + S(58), cy + sw};
+        UiBtn b{0, L"Default", L"Use the built-in color", accent, !g_ly[ly].hasCol, 0}; DrawMmqButton(g, r, b, 9.f);
+        g_edHits.push_back({r, ED_DEFAULT});
+        sx += S(58) + gap;
+    }
+    for (int i = 0; i < LYPAL_N; i++) {
+        RECT r{sx, cy, sx + sw, cy + sw};
+        bool sel = g_ly[ly].hasCol && g_ly[ly].col.GetR() == LYPAL[i].GetR() && g_ly[ly].col.GetG() == LYPAL[i].GetG() && g_ly[ly].col.GetB() == LYPAL[i].GetB();
+        SolidBrush swb(LYPAL[i]); g.FillRectangle(&swb, (REAL)r.left, (REAL)r.top, (REAL)sw, (REAL)sw); Pen swp(sel ? Color(255, 255, 255, 255) : Color(255, 8, 8, 10), sel ? 2.f : 1.f); g.DrawRectangle(&swp, (REAL)r.left + 0.5f, (REAL)r.top + 0.5f, (REAL)sw - 1, (REAL)sw - 1);
+        if (sel) { Pen p(Color(255, 255, 255, 255), 2.f); g.DrawRectangle(&p, (REAL)r.left - 1.5f, (REAL)r.top - 1.5f, (REAL)sw + 3, (REAL)sw + 3); }
+        g_edHits.push_back({r, ED_SWATCH0 + i});
+        sx += sw + gap;
+        if (false && sx + sw > x + w - S(10)) { sx = x + S(12); cy += sw + gap; }
+    }
+    cy += sw + S(8);
+    // hex
+    Text(g, L"Hex", (float)x + S(12), (float)cy + S(3), 10.f, C_DIM, true, false);
+    RECT hx{x + S(44), cy, x + S(130), cy + S(22)};
+    FillRound(g, RectF((REAL)hx.left, (REAL)hx.top, (REAL)(hx.right - hx.left), (REAL)(hx.bottom - hx.top)), 4 * g_dpi, Color(255, 10, 11, 14), g_hexFocus ? C_GOLD : Color(255, 70, 74, 84));
+    Text(g, L"#" + g_hexBuf + (g_hexFocus ? L"|" : L""), (float)hx.left + S(6), (float)hx.top + S(3), 10.f, C_TEXT, false, false);
+    g_edHits.push_back({hx, ED_HEX});
+    Text(g, L"Type a hex color, Enter to apply", (float)hx.right + S(8), (float)cy + S(4), 9.f, C_DIM, false, false);
+    cy += S(32);
+    const int sp[4] = {60, 100, 140, 200};
+    auto sliderRow = [&](const wchar_t* name, int val, int lo, int hi, int sliderId, int presetBase, RECT& track, const int* presets) {
+        Text(g, name, (float)x + S(12), (float)cy, 10.f, C_DIM, true, false);
+        Text(g, Fmt(L"%d%%", val), (float)x + S(62), (float)cy, 10.f, accent.GetR() + accent.GetG() + accent.GetB() < 200 ? C_TEXT : Lighten(accent, 10), true, false);
+        int tx0 = x + S(112), tx1 = x + w - S(14);
+        track = {tx0, cy - S(4), tx1, cy + S(18)};
+        DrawSlider(g, {tx0, cy, tx1, cy + S(14)}, val, lo, hi, accent);
+        g_edHits.push_back({track, sliderId});
+        cy += S(22);
+        int px = x + S(112);
+        for (int i = 0; i < 4; i++) {
+            std::wstring lab = Fmt(L"%d%%", presets[i]);
+            Font* f = MkFont(9.f, true); int pw = (int)Measure(g, lab, f).Width + S(14); delete f;
+            RECT r{px, cy, px + pw, cy + S(18)};
+            UiBtn b{0, lab, L"", accent, val == presets[i], 0}; DrawMmqButton(g, r, b, 9.f);
+            g_edHits.push_back({r, presetBase + i});
+            px += pw + S(5);
+        }
+        cy += S(26);
+    };
+    sliderRow(L"Size", g_ly[ly].size, LY_SIZE_MIN, LY_SIZE_MAX, ED_SIZE_SL, ED_SIZEP0, g_sizeTrack, sp);
+    static const int opPreset[4] = {15, 50, 100, 200};
+    sliderRow(L"Opacity", g_ly[ly].opacity, LY_OP_MIN, LY_OP_MAX, ED_OP_SL, ED_OPP0, g_opTrack, opPreset);
+    if (ly == LY_SECONDARY) {
+        Text(g, L"Mode", (float)x + S(12), (float)cy + S(2), 10.f, C_DIM, true, false);
+        int px = x + S(112);
+        const wchar_t* nm[3] = {L"Auto", L"On", L"Off"};
+        for (int i = 0; i < 3; i++) {
+            Font* f = MkFont(9.f, true); int pw = (int)Measure(g, nm[i], f).Width + S(18); delete f;
+            RECT r{px, cy, px + pw, cy + S(20)};
+            UiBtn b{0, nm[i], L"Secondary regions: Auto shows them when zoomed in", accent, g_set.secondaryRegions == i, 0}; DrawMmqButton(g, r, b, 9.f);
+            g_edHits.push_back({r, ED_SEC_AUTO + i});
+            px += pw + S(5);
+        }
+        cy += S(28);
+    }
+    // footer
+    RECT rb{x + S(12), y + h - S(32), x + S(132), y + h - S(10)};
+    UiBtn rbb{0, L"Reset to Default", L"Restore this layer's default color, size and opacity", C_BTNTEXT, false, 0}; DrawMmqButton(g, rb, rbb, 9.5f);
+    g_edHits.push_back({rb, ED_RESET});
+    Text(g, L"Changes show on the map instantly", (float)x + S(142), (float)y + h - S(28), 9.f, C_DIM, false, false);
+}
+
+static void ApplySliderAt(int which, int px) {
+    RECT t = which == 1 ? g_sizeTrack : g_opTrack;
+    double f = (double)(px - t.left) / std::max(1L, t.right - t.left); f = std::clamp(f, 0.0, 1.0);
+    int ly = g_editLayer; if (ly < 0) return;
+    if (which == 1) g_ly[ly].size = (int)lround(LY_SIZE_MIN + f * (LY_SIZE_MAX - LY_SIZE_MIN));
+    else g_ly[ly].opacity = (int)lround(LY_OP_MIN + f * (LY_OP_MAX - LY_OP_MIN));
+}
+static bool HandleEditorClick(POINT p) {
+    if (g_editLayer < 0) return false;
+    int ly = g_editLayer;
+    for (auto& e : g_edHits) if (PtInRect(&e.r, p)) {
+        int id = e.id;
+        if (id >= ED_SWATCH0 && id < ED_SWATCH0 + LYPAL_N) { g_ly[ly].hasCol = true; g_ly[ly].col = LYPAL[id - ED_SWATCH0]; g_hexBuf = LyHex(g_ly[ly].col).substr(1); }
+        else if (id == ED_DEFAULT) { g_ly[ly].hasCol = false; g_hexBuf = LyHex(LYDEF[ly]).substr(1); }
+        else if (id == ED_HEX) { g_hexFocus = true; }
+        else if (id == ED_SIZE_SL) { g_edDrag = 1; ApplySliderAt(1, p.x); }
+        else if (id == ED_OP_SL) { g_edDrag = 2; ApplySliderAt(2, p.x); }
+        else if (id >= ED_SIZEP0 && id < ED_SIZEP0 + 4) { const int sp[4] = {60, 100, 140, 200}; g_ly[ly].size = sp[id - ED_SIZEP0]; }
+        else if (id >= ED_OPP0 && id < ED_OPP0 + 4) { const int sp[4] = {15, 50, 100, 200}; g_ly[ly].opacity = sp[id - ED_OPP0]; }
+        else if (id >= ED_SEC_AUTO && id <= ED_SEC_OFF) { g_set.secondaryRegions = id - ED_SEC_AUTO; }
+        else if (id == ED_RESET) { ResetLayerStyle(ly); g_hexBuf = LyHex(LYDEF[ly]).substr(1); }
+        else if (id == ED_CLOSE) { CloseLayerEditor(); }
+        if (id != ED_HEX) g_hexFocus = false;
+        SaveSettings();
+        return true;
+    }
+    if (PtInRect(&g_editRect, p)) return true;
+    return false;
+}
+static bool HandlePanelRow(int id) {
+    if (id == PR_CLOSE) { g_showLayers = false; return true; }
+    if (id >= PR_TOGGLE && id < PR_TOGGLE + LY_COUNT) { int ly = id - PR_TOGGLE; SetLayerOn(ly, !LayerOn(ly)); SaveSettings(); return true; }
+    if (id >= PR_EDIT && id < PR_EDIT + LY_COUNT) { int ly = id - PR_EDIT; RECT pr{}; for (auto& r : g_panelRows) if (r.id == id) { pr = r.r; break; } OpenLayerEditor(ly, {(g_layersRect.right + S(6) + S(165)), pr.bottom}); 
+        // anchor to the right of the panel if it fits, otherwise above the row
+        return true; }
+    if (id == PR_ANIMAL) { g_set.spawnAnimal = !g_set.spawnAnimal; SaveSettings(); return true; }
+    if (id == PR_PLANT) { g_set.spawnPlant = !g_set.spawnPlant; SaveSettings(); return true; }
+    if (id == PR_MINERAL) { g_set.spawnMineral = !g_set.spawnMineral; SaveSettings(); return true; }
+    if (id == PR_GRID) { g_set.showGrid = !g_set.showGrid; SaveSettings(); return true; }
+    if (id == PR_PTRAILS) { g_set.peerTrails = !g_set.peerTrails; SaveSettings(); return true; }
+    if (id == PR_RESETALL) { ResetAllLayerStyles(); SaveSettings(); SetStatus(L"All layer colors, sizes and opacity reset to defaults."); return true; }
+    return false;
 }
 
 static const wchar_t* GOALS[] = {L"Find drinking water", L"Eat (hunt or forage)", L"Reach a sanctuary (young dinos)", L"Check the migration zone", L"Meet up with my pack", L"Find a safe nesting spot"};
@@ -1363,7 +1727,7 @@ static void Paint(HWND h) {
     RECT cr; GetClientRect(h, &cr);
     Bitmap back(cr.right, cr.bottom, PixelFormat32bppPARGB); Graphics g(&back);
     g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit); g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
-    SolidBrush bg(C_BG); g.FillRectangle(&bg, 0, 0, cr.right, cr.bottom);
+    SolidBrush bg(Color(240, 14, 16, 18)); g.FillRectangle(&bg, 0, 0, cr.right, cr.bottom);
     RECT m = MapRect();
     Region oldClip; g.GetClip(&oldClip); g.SetClip(Rect(m.left, m.top, m.right - m.left, m.bottom - m.top));
     ULONGLONG now = GetTickCount64();
@@ -1372,10 +1736,20 @@ static void Paint(HWND h) {
         double x0, y0, x1, y1; NormToScreen(nx0, ny0, x0, y0); NormToScreen(nx1, ny1, x1, y1);
         g.DrawImage(b, RectF((REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0)));
     };
+    auto drawWater = [&](Bitmap* b, double nx0, double ny0, double nx1, double ny1) {
+        double x0, y0, x1, y1; NormToScreen(nx0, ny0, x0, y0); NormToScreen(nx1, ny1, x1, y1);
+        float a = std::min(1.0f, g_ly[LY_WATER].opacity / 100.f);
+        if (a >= 0.999f && !g_ly[LY_WATER].hasCol) { g.DrawImage(b, RectF((REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0))); return; }
+        ColorMatrix cm{}; cm.m[0][0] = cm.m[1][1] = cm.m[2][2] = 1; cm.m[3][3] = a; cm.m[4][4] = 1;
+        if (g_ly[LY_WATER].hasCol) { cm.m[0][0] = g_ly[LY_WATER].col.GetR() / 90.f; cm.m[1][1] = g_ly[LY_WATER].col.GetG() / 175.f; cm.m[2][2] = g_ly[LY_WATER].col.GetB() / 255.f;
+            cm.m[0][0] = std::min(cm.m[0][0], 2.2f); cm.m[1][1] = std::min(cm.m[1][1], 2.2f); cm.m[2][2] = std::min(cm.m[2][2], 2.2f); }
+        ImageAttributes ia; ia.SetColorMatrix(&cm);
+        g.DrawImage(b, RectF((REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0)), 0, 0, (REAL)b->GetWidth(), (REAL)b->GetHeight(), UnitPixel, &ia);
+    };
     if (effStyle == -1) drawNorm(g_map, 0, 0, 1, 1);
     else if (effStyle == 0) {
         drawNorm(g_map, 0, 0, 1, 1);
-        if (g_water && g_set.showWater) drawNorm(g_water, 0, 0, 1, 1);
+        if (g_water && g_set.showWater) drawWater(g_water, 0, 0, 1, 1);
     } else if (effStyle > 0) {
         // IsleMaps frame -> Vulnona-normalized coordinates (per-style calibration, no drift for markers/pins/POIs)
         double nx0, ny0, nx1, ny1;
@@ -1383,8 +1757,8 @@ static void Paint(HWND h) {
         g_cal.WorldToNorm(ISLE_MAX_X, ISLE_MAX_Y, nx1, ny1);
         drawNorm(effStyle == 1 ? g_isleLight : g_isleDark, nx0, ny0, nx1, ny1);
         if (g_set.showWater) {
-            if (g_isleWater) drawNorm(g_isleWater, nx0, ny0, nx1, ny1);
-            else if (g_water) drawNorm(g_water, 0, 0, 1, 1);   // Vulnona water overlay is already in Vulnona-normalized space
+            if (g_isleWater) drawWater(g_isleWater, nx0, ny0, nx1, ny1);
+            else if (g_water) drawWater(g_water, 0, 0, 1, 1);   // Vulnona water overlay is already in Vulnona-normalized space
         }
     } else DrawFallbackMap(g, m);
     if (g_set.showGrid) DrawGrid(g, m);
@@ -1392,17 +1766,17 @@ static void Paint(HWND h) {
     DrawSpawns(g);
     DrawPois(g);
     // trails
-    auto drawTrail = [&](const std::vector<std::pair<double, double>>& pts, Color c) { if (pts.size() < 2) return; std::vector<PointF> sp; for (auto& p : pts) { double sx, sy; WorldToScreen(p.first, p.second, sx, sy); sp.push_back(PointF((REAL)sx, (REAL)sy)); } Pen pen(c, 2.0f * g_dpi); pen.SetLineJoin(LineJoinRound); g.DrawLines(&pen, sp.data(), (INT)sp.size()); };
-    if (g_set.trail && g_trail.size() > 1) { std::vector<std::pair<double, double>> t; for (auto& p : g_trail) t.emplace_back(p.x, p.y); drawTrail(t, Color(220, 80, 210, 190)); }
+    auto drawTrail = [&](const std::vector<std::pair<double, double>>& pts, Color c, float widthK = 1.0f) { if (pts.size() < 2) return; std::vector<PointF> sp; for (auto& p : pts) { double sx, sy; WorldToScreen(p.first, p.second, sx, sy); sp.push_back(PointF((REAL)sx, (REAL)sy)); } Pen pen(c, 2.0f * g_dpi * widthK); pen.SetLineJoin(LineJoinRound); g.DrawLines(&pen, sp.data(), (INT)sp.size()); };
+    if (g_set.trail && g_trail.size() > 1) { std::vector<std::pair<double, double>> t; for (auto& p : g_trail) t.emplace_back(p.x, p.y); { Color tc = LyColor(LY_TRAIL, Color(255, 80, 210, 190)); drawTrail(t, Color(LyA(LY_TRAIL, 220), tc.GetR(), tc.GetG(), tc.GetB()), 2.0f * LyK(LY_TRAIL)); } }
     // packmates
-    if (g_set.showPack && g_set.peerTrails) for (auto& kv : g_peers) drawTrail(kv.second.trail, Color(120, PEERCOL[kv.second.col % 8].GetR(), PEERCOL[kv.second.col % 8].GetG(), PEERCOL[kv.second.col % 8].GetB()));
+    if (g_set.showPack && g_set.peerTrails) for (auto& kv : g_peers) { Color pc = LyColor(LY_PACK, PEERCOL[kv.second.col % 8]); drawTrail(kv.second.trail, Color(LyA(LY_PACK, 120), pc.GetR(), pc.GetG(), pc.GetB()), LyK(LY_PACK)); }
     for (auto& kv : g_peers) {
         if (!g_set.showPack) break;
         Peer& p = kv.second; if (!p.hasPos) continue;
-        double sx, sy; WorldToScreen(p.x, p.y, sx, sy); Color c = PEERCOL[p.col % 8];
-        ULONGLONG age = now - p.posSeen; BYTE alpha = age > 300000 ? 70 : age > 120000 ? 140 : 255;
+        double sx, sy; WorldToScreen(p.x, p.y, sx, sy); Color c = LyColor(LY_PACK, PEERCOL[p.col % 8]);
+        ULONGLONG age = now - p.posSeen; BYTE alpha = LyA(LY_PACK, age > 300000 ? 70 : age > 120000 ? 140 : 255);
         Color cc(alpha, c.GetR(), c.GetG(), c.GetB());
-        float mk = std::max(FM(), 0.9f * g_dpi); float r = 8 * mk;
+        float mk = std::max(FM() * LyK(LY_PACK), 0.9f * g_dpi); float r = 8 * mk;
         SolidBrush halo(Color((BYTE)(alpha * 0.55f), 255, 255, 255)); g.FillEllipse(&halo, (REAL)sx - r - 3.5f * g_dpi, (REAL)sy - r - 3.5f * g_dpi, 2 * r + 7 * g_dpi, 2 * r + 7 * g_dpi);
         SolidBrush b(cc); Pen o(Color(alpha, 0, 0, 0), 2.4f * g_dpi); g.FillEllipse(&b, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r); g.DrawEllipse(&o, (REAL)sx - r, (REAL)sy - r, 2 * r, 2 * r);
         if (p.heading >= 0) { double a = BearingToScreenAngle(p.heading); DrawArrow(g, sx + cos(a) * r * 1.2, sy + sin(a) * r * 1.2, a, 9 * mk, cc); }
@@ -1425,7 +1799,7 @@ static void Paint(HWND h) {
         if (g_set.compass && !g_miniMode) DrawCompassRing(g, sx, sy);
         ULONGLONG age = now - g_posTime;
         bool stale = age > 180000;
-        float pk = std::max(FP(), 0.9f * g_dpi); float r = 11 * pk;
+        float pk = std::max(FP() * LyK(LY_PLAYER), 0.9f * g_dpi); float r = 11 * pk;
         double a = BearingToScreenAngle(g_heading >= 0 ? g_heading : 0);
         DrawPlayerChevron(g, sx, sy, a, r, stale);
         std::wstring nm = g_set.name + (g_demo ? L" (demo)" : L"");
@@ -1450,6 +1824,15 @@ static void Paint(HWND h) {
     if (g_set.clickThrough) { Text(g, L"CLICK-THROUGH", (float)cr.right / 2 - 40, (float)TopBarH() + 4, 9.f, Color(200, 255, 120, 120), true); }
     if (g_demo && !g_miniMode) Text(g, L"DEMO MODE", (float)m.left + 50 * g_dpi, (float)m.bottom - 22 * g_dpi, 11.f, Color(230, 255, 170, 40), true);
     DrawLayersPanel(g, cr);
+    DrawLayerEditor(g, cr);
+    if (g_dumpLayout && !g_miniMode && h == g_hwnd) {
+        FILE* lf = _wfopen((g_dataDir + L"\\layout_dump.txt").c_str(), L"w, ccs=UTF-8");
+        if (lf) { fwprintf(lf, L"client %ld %ld top %d bottom %d status %d\n", cr.right, cr.bottom, TopBarH(), BottomBarH(), StatusH());
+            for (auto& b : g_btns) fwprintf(lf, L"btn %d %ld %ld %ld %ld %ls\n", b.id, b.r.left, b.r.top, b.r.right, b.r.bottom, b.label.c_str());
+            if (g_showLayers) fwprintf(lf, L"panel %ld %ld %ld %ld\n", g_layersRect.left, g_layersRect.top, g_layersRect.right, g_layersRect.bottom);
+            if (g_editLayer >= 0) fwprintf(lf, L"editor %ld %ld %ld %ld\n", g_editRect.left, g_editRect.top, g_editRect.right, g_editRect.bottom);
+            fclose(lf); }
+    }
     DrawQuestsPanel(g, cr);
     DrawHelp(g, cr);
     if (!g_hoverTip.empty()) {
@@ -1807,6 +2190,8 @@ static void HandleCommand(int id) {
     case IDM_CTX_COPY: CopyText(Fmt(L"%.1f, %.1f, 0", (double)g_ctxWorldPt.x, (double)g_ctxWorldPt.y)); SetStatus(L"Coordinates copied."); break;
     case IDM_MINI: SetMiniMode(!g_miniOpen); return;
     case IDM_QUESTS: g_showQuests = !g_showQuests; g_showLayers = false; break;
+    case IDM_LP_PANEL: g_showLayers = !g_showLayers; g_showQuests = false; break;
+    case IDM_LYRESETALL: ResetAllLayerStyles(); SetStatus(L"All layer colors, sizes and opacity reset to defaults."); break;
     case IDM_NUMPAD: g_set.numpad = !g_set.numpad; SetStatus(g_set.numpad ? L"Numpad controls ON (work while this window has focus)." : L"Numpad controls OFF."); break;
     case IDM_MINICTRL: g_set.miniControls = !g_set.miniControls; break;
     case IDM_MINIFOLLOW: g_set.miniFollow = !g_set.miniFollow; break;
@@ -1841,7 +2226,7 @@ static void HandleCommand(int id) {
     case IDM_MK_N_DN: g_set.sizePin = StepPct(g_set.sizePin, -1, 40, 300); break;
     case IDM_MK_RESET: g_set.sizePlayer = g_set.sizePack = g_set.sizePoi = g_set.sizePin = 100; g_set.markerTrack = false; break;
     default:
-        if (id >= IDM_OPACITY_BASE + 30 && id <= IDM_OPACITY_BASE + 100) { g_set.opacity = id - IDM_OPACITY_BASE; ApplyOpacity(); }
+        if (id >= IDM_LYEDIT0 && id < IDM_LYEDIT0 + LY_COUNT) { RECT cr; GetClientRect(g_hwnd, &cr); g_showLayers = false; OpenLayerEditor(id - IDM_LYEDIT0, {cr.right / 2, cr.bottom - BottomBarH() - StatusH()}); }
         else if (id >= IDM_MINI_OP0 + 30 && id <= IDM_MINI_OP0 + 100) { g_set.miniOpacity = id - IDM_MINI_OP0; ApplyMiniOpacity(); }
         else if (id >= IDM_MINICTRL_SIZE && id < IDM_MINICTRL_SIZE + 5) { const int cs[5] = {100, 130, 160, 200, 80}; g_set.miniCtrlScale = cs[id - IDM_MINICTRL_SIZE]; }
         else if (id >= 900 && id < 900 + 6) { int i = id - 900; while ((int)g_set.goals.size() < 6) g_set.goals += L'0'; g_set.goals[i] = g_set.goals[i] == L'1' ? L'0' : L'1'; }
@@ -1974,8 +2359,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (g_showHelp) { g_showHelp = false; g_set.helpSeen = true; InvalidateRect(h, nullptr, FALSE); return 0; }
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         SetFocus(h);
+        if (g_editLayer >= 0 && !g_miniMode) {
+            if (HandleEditorClick(p)) { if (g_edDrag) SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0; }
+            bool onChip = false; for (auto& bt : g_btns) if (PtInRect(&bt.r, p) && bt.id >= B_CHIP0 && bt.id < B_CHIP0 + 8) onChip = true;
+            bool onPanelEdit = false; for (auto& pr : g_panelRows) if (PtInRect(&pr.r, p) && pr.id >= PR_EDIT && pr.id < PR_EDIT + LY_COUNT) onPanelEdit = true;
+            CloseLayerEditor(); InvalidateRect(h, nullptr, FALSE);
+            if (!onChip && !onPanelEdit) return 0;
+        }
         if ((g_showLayers || g_showQuests) && !g_miniMode) {
-            for (auto& pr : g_panelRows) if (PtInRect(&pr.r, p)) { if (pr.id == B_MARKERS) { POINT s{pr.r.left, pr.r.bottom}; ClientToScreen(h, &s); g_showLayers = false; ShowMarkersMenu(s.x, s.y); } else HandleCommand(pr.id); InvalidateRect(h, nullptr, FALSE); return 0; }
+            for (auto& pr : g_panelRows) if (PtInRect(&pr.r, p)) {
+                if (pr.id >= PR_EDIT && pr.id < PR_EDIT + LY_COUNT) { int ly = pr.id - PR_EDIT; OpenLayerEditor(ly, {g_layersRect.right + S(170), pr.r.bottom + S(4)}); if (g_layersRect.right + S(340) > 0) { RECT cr; GetClientRect(h, &cr); if (g_layersRect.right + S(336) > cr.right) g_editAnchor = {(g_layersRect.left + g_layersRect.right) / 2, g_layersRect.top}; } }
+                else if (!HandlePanelRow(pr.id)) HandleCommand(pr.id);
+                InvalidateRect(h, nullptr, FALSE); return 0; }
             bool inPanel = (g_showLayers && PtInRect(&g_layersRect, p)) || (g_showQuests && PtInRect(&g_questsRect, p));
             bool onToggle = false; for (auto& bt : g_btns) if (PtInRect(&bt.r, p) && (bt.id == B_LAYERS || bt.id == B_QUESTS)) onToggle = true;
             if (inPanel) return 0;
@@ -2016,6 +2411,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             case B_DL: StartDownload(); break;
             case B_FOOD: g_set.showSpawns = !g_set.showSpawns; SaveSettings(); SetStatus(g_set.showSpawns ? L"Food / AI spawns ON." : L"Food / AI spawns OFF."); break;
             case B_STYLE: SetMapStyle((std::clamp(g_set.mapStyle, 0, 2) + 1) % 3); break;
+            case B_STYLE_DET: SetMapStyle(0); break;
+            case B_STYLE_LIGHT: SetMapStyle(1); break;
+            case B_STYLE_DARK: SetMapStyle(2); break;
+            case B_FIT: FitMap(); break;
+            default:
+                if (bt.id >= B_CHIP0 && bt.id < B_CHIP0 + 8) { int ly = CHIP_LAYERS[bt.id - B_CHIP0]; SetLayerOn(ly, !LayerOn(ly)); SaveSettings(); }
+                break;
             }
             InvalidateRect(h, nullptr, FALSE); return 0; }
         RECT m = MapRect(); if (!PtInRect(&m, p)) return 0;
@@ -2035,6 +2437,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0; }
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (g_edDrag) { ApplySliderAt(g_edDrag, p.x); InvalidateRect(h, nullptr, FALSE); return 0; }
         if (g_dragging) { int dx = p.x - g_dragStart.x, dy = p.y - g_dragStart.y; if (abs(dx) + abs(dy) > 3) g_dragMoved = true;
             if (g_dragMoved) { g_cx = g_dragCx - dx / (7800.0 * g_scale); g_cy = g_dragCy - dy / (7817.0 * g_scale); if (g_set.follow) g_set.follow = false; InvalidateRect(h, nullptr, FALSE); } return 0; }
         std::wstring tip; for (auto& bt : g_btns) if (PtInRect(&bt.r, p)) tip = bt.tip;
@@ -2044,6 +2447,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_MOUSELEAVE: if (!g_hoverTip.empty()) { g_hoverTip.clear(); InvalidateRect(h, nullptr, FALSE); } return 0;
     case WM_LBUTTONUP: {
         if (g_mainResizeHit) { EndMainResize(h); return 0; }
+        if (g_edDrag) { g_edDrag = 0; ReleaseCapture(); SaveSettings(); return 0; }
         if (!g_dragging) return 0; g_dragging = false; ReleaseCapture();
         if (g_dragMoved) return 0;
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -2056,11 +2460,25 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         double wx, wy; ScreenToWorld(p.x, p.y, wx, wy); SendPing(wx, wy, L"Rally"); InvalidateRect(h, nullptr, FALSE); return 0; }
     case WM_RBUTTONUP: { if (g_showHelp) return 0; POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         for (auto& bt : g_btns) if (bt.id == B_ZOOM && PtInRect(&bt.r, p)) { ZoomCenter(0.8); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (!g_miniMode) for (auto& bt : g_btns) if (bt.id >= B_CHIP0 && bt.id < B_CHIP0 + 8 && PtInRect(&bt.r, p)) { OpenLayerEditor(CHIP_LAYERS[bt.id - B_CHIP0], {(bt.r.left + bt.r.right) / 2, bt.r.top}); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (!g_miniMode && g_showLayers) for (auto& pr : g_panelRows) if (PtInRect(&pr.r, p) && ((pr.id >= PR_TOGGLE && pr.id < PR_TOGGLE + LY_COUNT) || (pr.id >= PR_EDIT && pr.id < PR_EDIT + LY_COUNT))) {
+            int ly = pr.id >= PR_EDIT ? pr.id - PR_EDIT : pr.id - PR_TOGGLE; OpenLayerEditor(ly, {g_layersRect.right + S(170), pr.r.bottom + S(4)}); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (g_editLayer >= 0 && PtInRect(&g_editRect, p)) return 0;
         POINT s = p; ClientToScreen(h, &s);
         if (g_miniMode) { ShowMiniMenu(s.x, s.y); return 0; }
         if (p.y < TopBarH() || p.y >= cr_bottom_bars(h)) { ShowMainMenu(s.x, s.y); } else ShowContext(p.x, p.y); return 0; }
     case WM_MOUSEWHEEL: { POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); int d = GET_WHEEL_DELTA_WPARAM(w); ZoomAt(d > 0 ? 1.2 : 1 / 1.2, p.x, p.y); InvalidateRect(h, nullptr, FALSE); return 0; }
+    case WM_CHAR:
+        if (g_editLayer >= 0 && g_hexFocus) {
+            wchar_t c = (wchar_t)w;
+            if (c == L'\r' || c == 27) { Color col; if (c == L'\r' && ParseHex(g_hexBuf, col)) { g_ly[g_editLayer].hasCol = true; g_ly[g_editLayer].col = col; SaveSettings(); } g_hexFocus = false; }
+            else if (c == L'\b') { if (!g_hexBuf.empty()) g_hexBuf.pop_back(); }
+            else if (g_hexBuf.size() < 6 && ((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) { g_hexBuf += (wchar_t)towupper(c); Color col; if (g_hexBuf.size() == 6 && ParseHex(g_hexBuf, col)) { g_ly[g_editLayer].hasCol = true; g_ly[g_editLayer].col = col; SaveSettings(); } }
+            InvalidateRect(h, nullptr, FALSE); return 0; }
+        break;
     case WM_KEYDOWN:
+        if (g_editLayer >= 0 && w == VK_ESCAPE) { CloseLayerEditor(); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (g_editLayer >= 0 && g_hexFocus) return 0;
         if (HandleNumpad(w)) { SaveSettings(); InvalidateRect(h, nullptr, FALSE); return 0; }
         if (w == VK_F1) g_showHelp = !g_showHelp;
         else if (w == VK_ESCAPE) { if (g_showHelp) g_showHelp = false; else g_targetType = 0; }
@@ -2106,6 +2524,46 @@ static int AppSelfTest(const std::wstring& dir) {
         std::wstring p = dir + n; if (!FileExists(p)) continue; std::string b = ReadFileBytes(p); Bitmap* bm = BitmapFromMemory(b.data(), b.size());
         C(bm && bm->GetWidth() > 1000, Fmt(L"decode %ls -> %dx%d", n, bm ? (int)bm->GetWidth() : 0, bm ? (int)bm->GetHeight() : 0)); delete bm;
     }
+
+    // ---- v0.1.4: per-layer style persistence (colour, size, opacity, reset) ----
+    {
+        std::wstring saved = g_dataDir;
+        std::wstring td = dir + L"\\ini_test"; CreateDirectoryW(td.c_str(), nullptr);
+        DeleteFileW((td + L"\\MiniMapQuest_TheIsle.ini").c_str());
+        g_dataDir = td;
+        LoadSettings();
+        bool defs = true; for (int i = 0; i < LY_COUNT; i++) if (g_ly[i].hasCol || g_ly[i].size != 100 || g_ly[i].opacity != 100) defs = false;
+        C(defs, L"layer styles start at defaults (default colour, 100% size, 100% opacity)");
+        C(g_set.opacity == 100, L"main window opacity is 100% (fully solid)");
+        g_ly[LY_SANCT].hasCol = true; g_ly[LY_SANCT].col = Color(255, 255, 60, 60); g_ly[LY_SANCT].size = 160; g_ly[LY_SANCT].opacity = 45;
+        g_ly[LY_FOOD].size = 200; g_ly[LY_FOOD].opacity = 15;
+        g_ly[LY_PLAYER].hasCol = true; g_ly[LY_PLAYER].col = Color(255, 80, 230, 255); g_ly[LY_PLAYER].opacity = 180;
+        g_set.showSecondary = false;
+        SaveSettings();
+        for (int i = 0; i < LY_COUNT; i++) ResetLayerStyle(i);
+        g_set.showSecondary = true;
+        LoadSettings();
+        C(g_ly[LY_SANCT].hasCol && g_ly[LY_SANCT].col.GetR() == 255 && g_ly[LY_SANCT].col.GetG() == 60 && g_ly[LY_SANCT].size == 160 && g_ly[LY_SANCT].opacity == 45, L"Sanctuaries colour/size/opacity survive save + reload");
+        C(g_ly[LY_FOOD].size == 200 && g_ly[LY_FOOD].opacity == 15 && !g_ly[LY_FOOD].hasCol, L"Food size 200% and opacity 15% survive save + reload");
+        C(g_ly[LY_PLAYER].hasCol && g_ly[LY_PLAYER].col.GetB() == 255 && g_ly[LY_PLAYER].opacity == 180, L"Player marker colour and opacity survive save + reload");
+        C(!g_set.showSecondary, L"Secondary Regions / POIs on-off survives save + reload");
+        C(LyIni(L"sanctuaries_color") == L"#FF3C3C" && LyIni(L"food_opacity") == L"15", L"[layer_styles] ini keys written (sanctuaries_color=#FF3C3C, food_opacity=15)");
+        ResetLayerStyle(LY_SANCT); SaveSettings(); LoadSettings();
+        C(!g_ly[LY_SANCT].hasCol && g_ly[LY_SANCT].size == 100 && g_ly[LY_SANCT].opacity == 100, L"Reset to Default restores one layer and persists");
+        C(g_ly[LY_FOOD].size == 200, L"Reset of one layer leaves other layers unchanged");
+        ResetAllLayerStyles(); SaveSettings(); LoadSettings();
+        bool allDef = true; for (int i = 0; i < LY_COUNT; i++) if (g_ly[i].hasCol || g_ly[i].size != 100 || g_ly[i].opacity != 100) allDef = false;
+        C(allDef, L"Reset all restores every layer default");
+        WritePrivateProfileStringW(L"layer_styles", L"water_size", L"900", IniPath().c_str());
+        WritePrivateProfileStringW(L"layer_styles", L"water_opacity", L"1", IniPath().c_str());
+        WritePrivateProfileStringW(L"layer_styles", L"water_color", L"not-a-color", IniPath().c_str());
+        WritePrivateProfileStringW(L"isle", L"opacity", L"40", IniPath().c_str());
+        LoadSettings();
+        C(g_ly[LY_WATER].size == LY_SIZE_MAX && g_ly[LY_WATER].opacity == LY_OP_MIN && !g_ly[LY_WATER].hasCol, L"out-of-range ini values are clamped (size 60-200, opacity 15-200) and bad colours ignored");
+        C(g_set.opacity == 100, L"a saved main-window opacity of 40% is ignored; main map stays 100%");
+        Color hx; C(ParseHex(L"#1a2B3c", hx) && hx.GetR() == 0x1a && hx.GetG() == 0x2b && hx.GetB() == 0x3c && !ParseHex(L"#12", hx), L"hex colour parsing accepts #RRGGBB and rejects short input");
+        g_dataDir = saved;
+    }
     if (f) { fwprintf(f, L"\n%d/%d app checks passed\n", checks - af, checks); fclose(f); }
     return fails + af;
 }
@@ -2123,7 +2581,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     bool startDemo = false, shot = false, startMini = false; int openPanel = 0; std::wstring shotPath;
     for (int i = 1; i < argc; i++) { if (wcscmp(argv[i], L"--demo") == 0) startDemo = true; if (wcsncmp(argv[i], L"--screenshot=", 13) == 0) { shot = true; shotPath = argv[i] + 13; } if (wcscmp(argv[i], L"--help") == 0) g_showHelp = true;
         if (wcsncmp(argv[i], L"--mapstyle=", 11) == 0) { std::wstring v = argv[i] + 11; g_set.mapStyle = (v == L"light") ? 1 : (v == L"dark") ? 2 : 0; }
-        if (wcscmp(argv[i], L"--mini") == 0) startMini = true; if (wcscmp(argv[i], L"--layers") == 0) openPanel = 1; if (wcscmp(argv[i], L"--quests") == 0) openPanel = 2; }
+        if (wcscmp(argv[i], L"--mini") == 0) startMini = true; if (wcscmp(argv[i], L"--layers") == 0) openPanel = 1; if (wcscmp(argv[i], L"--quests") == 0) openPanel = 2;
+        if (wcsncmp(argv[i], L"--edit-layer=", 13) == 0) { std::wstring v = argv[i] + 13; for (int k = 0; k < LY_COUNT; k++) if (v == LYKEY[k]) g_startEdit = k; }
+        if (wcscmp(argv[i], L"--dump-layout") == 0) g_dumpLayout = true; }
 
     WNDCLASSEXW wc{sizeof wc}; wc.style = CS_DBLCLKS; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"MMQIsleMain"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon; RegisterClassExW(&wc);
@@ -2139,6 +2599,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     FitMap();
     if (g_set.fullScale > 0) { g_scale = g_set.fullScale; g_cx = g_set.fullCx; g_cy = g_set.fullCy; }
     if (startMini || g_set.miniMode) { g_set.miniMode = false; g_miniMode = false; SetMiniMode(true); }
+    if (g_startEdit >= 0) { RECT cr; GetClientRect(h, &cr); OpenLayerEditor(g_startEdit, {cr.right / 2, cr.bottom - BottomBarH() - StatusH()}); }
     if (openPanel == 1) g_showLayers = true; else if (openPanel == 2) g_showQuests = true; else if (openPanel == 3) g_showHelp = true;
     ShowWindow(h, show); UpdateWindow(h);
     if (startDemo) SetDemo(true);
