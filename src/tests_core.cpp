@@ -128,6 +128,26 @@ int RunCoreTests(const wchar_t* outPath) {
     JV j; C(JsonParse("{\"type\":\"pos\",\"name\":\"R\\u00e9x\",\"x\":1.5,\"ok\":true,\"a\":[1,2]}", j) && JStr(j, "type") == "pos" && Near(JNum(j, "x"), 1.5) && JBool(j, "ok") && j.get("a")->a.size() == 2, "JSON parse");
     JV again; C(JsonParse(JsonDump(j), again) && JStr(again, "name") == JStr(j, "name"), "JSON dump/parse round trip");
 
+    // ---- v1.1: marker sizing, Mini-Map view rects, spawn data ----
+    C(ClampPct(10, 40, 300) == 40 && ClampPct(999, 40, 300) == 300 && ClampPct(130, 40, 300) == 130, "size percent clamp (40..300)");
+    C(StepPct(100, 1, 40, 300) == 110 && StepPct(100, -1, 40, 300) == 90 && StepPct(105, -1, 40, 300) == 100, "marker size steps up/down by 10%");
+    C(StepPct(40, -1, 40, 300) == 40 && StepPct(300, 1, 40, 300) == 300, "marker size steps stop at limits");
+    C(Near(MarkerFactor(100, false, 0.5, 0.1), 1.0) && Near(MarkerFactor(140, false, 0.5, 0.1), 1.4), "Fixed mode: marker factor = size only, ignores zoom");
+    C(MarkerFactor(100, true, 0.8, 0.1) > MarkerFactor(100, true, 0.1, 0.1) && Near(MarkerFactor(100, true, 0.1, 0.1), 1.0), "Track mode: markers grow as the map zooms in");
+    C(Near(MarkerFactor(100, true, 100.0, 0.1), 2.5) && Near(MarkerFactor(100, true, 0.0001, 0.1), 0.6), "Track mode: zoom scaling is clamped (0.6x..2.5x)");
+    C(std::wstring(SizePresetName(70)) == L"S" && std::wstring(SizePresetName(100)) == L"M" && std::wstring(SizePresetName(140)) == L"L" && std::wstring(SizePresetName(190)) == L"XL", "size preset names S/M/L/XL");
+    { ViewState v; v.x = 5000; v.y = 4000; v.w = 340; v.h = 340; ViewState c = ClampViewRect(v, 200, 180, 0, 0, 1920, 1080);
+      C(c.x >= 0 && c.y >= 0 && c.x + c.w <= 1920 && c.y + c.h <= 1080, "mini rect fully off-screen is brought back onto the desktop");
+      ViewState ok; ok.x = 1500; ok.y = 700; ok.w = 340; ok.h = 340; ViewState c2 = ClampViewRect(ok, 200, 180, 0, 0, 1920, 1080);
+      C(c2.x == 1500 && c2.y == 700 && c2.w == 340 && c2.h == 340, "mini rect already on screen is kept (separate saved position/size)");
+      ViewState tiny; tiny.x = 10; tiny.y = 10; tiny.w = 50; tiny.h = 40; ViewState c3 = ClampViewRect(tiny, 200, 180, 0, 0, 1920, 1080);
+      C(c3.w == 200 && c3.h == 180, "mini rect respects the minimum size");
+      ViewState neg; neg.x = -1900; neg.y = 100; neg.w = 400; neg.h = 300; ViewState c4 = ClampViewRect(neg, 200, 180, -1920, 0, 3840, 1080);
+      C(c4.x == -1900 && c4.y == 100, "mini rect on a left secondary monitor is kept"); }
+    { std::vector<Spawn> sp; const char* js = "{\"spawns\":[{\"name\":\"Boar\",\"type\":\"Boar\",\"kind\":\"animal\",\"x\":-373000,\"y\":-71000},{\"name\":\"Melon\",\"type\":\"Melon\",\"kind\":\"plant\",\"x\":1000,\"y\":2000}]}";
+      C(ParseSpawns(js, sp) && sp.size() == 2 && sp[0].kind == "animal" && sp[0].x == -373000 && sp[1].name == L"Melon", "spawn data parser");
+      C(!ParseSpawns("not json", sp), "spawn data parser rejects garbage"); }
+
     std::string sum = "\n" + std::to_string(g_checks - g_fail) + "/" + std::to_string(g_checks) + " checks passed, " + std::to_string(g_fail) + " failed\n";
     fputs(sum.c_str(), stdout); if (g_out) { fputs(sum.c_str(), g_out); fclose(g_out); }
     return g_fail; }

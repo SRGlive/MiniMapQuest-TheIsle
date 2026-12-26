@@ -1,7 +1,7 @@
 # Mini Map Quest: The Isle Edition
 
 **A free map companion and encrypted pack tracker for *The Isle* (Evrima).**
-Made in the style of Mini Map Quest, the Tarkov map app. Version 1.0.
+Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.1.
 
 One small Windows program (MiniMapQuest_TheIsle.exe, about 0.8 MB). Nothing to install, no account, no ads, no payment.
 It does not start with Windows, and it does not touch your audio.
@@ -77,6 +77,23 @@ Other text you copy (chat, links, notes) is ignored.
 | Whole map | Menu, *Show whole map*, or double-click the title bar |
 | All settings | **Menu** button (opacity, layers, click-through, hotkeys, maps, ETA speed) |
 | Help | **?** button or F1 |
+| Mini-Map mode | Gold **Mini** button (top right) or Num0. Compact corner map that follows you. |
+| Layers | **Layers** button (bottom left), the right-edge layer buttons, or Menu > Map layers |
+| Marker sizes | **Markers** button (bottom bar): S / M / L / XL or +/-10% for player, packmates, POIs and pins |
+| Quests & Survival Goals | **Quests** tab (top bar) - placeholder for future Isle objectives |
+
+## Version 1.1: Mini Map Quest family look
+
+- **Top bar** like Tarkov MMQ: title, map and pin count on the left; full screen, **Quests**, gold **Mini**, ?, minimize and close on the right.
+- **Bottom button bar** like Tarkov MMQ: Layers, Demo, Pack, Map Control, Zoom, Markers, Center, Follow, Trail, Roster, Lock, Menu. A thin status line above it shows your position and the navigation target.
+- **Right-edge layer buttons** (like the floor buttons in Tarkov MMQ): POIs, Water, Sanctuaries, Migration, Spawns, Pins, Packmates.
+- **Layers panel**: turn each Gateway layer on or off: Points of interest (place names), Water sources, Sanctuaries, Migration zones, Dinosaur / AI food spawns (animals = meat, plants, minerals), Custom pins & rally pings, Packmates, packmate trails, coordinate grid. POIs are drawn with brighter badges and outlined labels so they stand out.
+- **Dinosaur / AI food spawns**: 723 spawn locations from VulnonaMAP Gateway data (430 animal, 265 plant, 28 mineral). These are AI food spawns, not player spawn points; the game's herbivore/carnivore player spawn zones are not published in that data.
+- **Mini-Map mode**: switches the window to a compact corner map. Full Map and Mini-Map each remember their own position, size, zoom and opacity. Mini-Map follows you by default and shows compact controls (-, +, center, Full) at 130%, the same default as Tarkov MMQ.
+- **Resize anything on the map**: player / tracking marker, packmate markers, POI icons & labels, custom pins. Choose **Fixed** (same screen size at any zoom) or **Track** (markers scale with zoom). All saved in MiniMapQuest_TheIsle.ini.
+- **Numpad controls** (on by default, only while this window has focus, so typing elsewhere is never affected): Num+ / Num- zoom, Num8/2/4/6 pan, Num5 center on me, Num0 Mini-Map mode, Num7 / Num1 player marker smaller / bigger. Turn them off in Map Control or Menu.
+- **Quests & Survival Goals**: a placeholder tab with a simple personal survival checklist, ready for future Isle objectives, mutations and diet goals.
+- Window position and zoom are now remembered between launches for both modes.
 
 **Click-through lock:** click **Lock**. Mouse clicks then pass through the map to the game.
 To unlock, use the tray icon (right-click, *Unlock click-through*), or turn on global hotkeys and press Ctrl+Alt+C.
@@ -132,14 +149,14 @@ Community servers can have their own rules about third-party tools, so check the
 | MiniMapQuest_TheIsle.exe | The app |
 | MiniMapQuest_TheIsle.ini | Settings (created on exit) |
 | pins_isle.json | Your saved pins |
-| maps\ | Calibration, POI data, downloaded basemap |
+| maps\ | Calibration, POI data, AI food spawn data, downloaded basemap |
 | MiniMapQuest_TheIsle.log | Small log (pack join/leave) |
 | src\ | Source code and automated tests |
 | build.sh | Rebuild on Linux with mingw-w64 |
 
 If the exe folder is not writable, settings go to %LOCALAPPDATA%\MiniMapQuest_TheIsle.
 
-Command line: --demo starts in Demo Mode · --help opens Quick Start · --selftest <folder> runs automated tests and writes results.
+Command line: --demo starts in Demo Mode · --help opens Quick Start · --mini starts in Mini-Map mode · --selftest <folder> runs automated tests and writes results.
 
 ## Building from source
 
@@ -158,6 +175,7 @@ Run MiniMapQuest_TheIsle.exe --selftest <folder> or tests\run_tests.bat. They ch
 - distance, bearing, compass names and ETA
 - SHA-256 and PBKDF2 test vectors, hashed isle1/ topic, AES-256-GCM round trip, tamper and wrong-key rejection, MQTT framing, JSON
 - embedded calibration / POI data and WebP decoding
+- v1.1: size percent clamping and stepping, Fixed vs Track marker scaling, Mini-Map window rect clamping, spawn data parser
 
 tests\mmq_isle_net_test.exe E (or H) is an optional live test: two clients join one room through the real broker and exchange an encrypted position.
 

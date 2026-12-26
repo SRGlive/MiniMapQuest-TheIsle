@@ -45,6 +45,20 @@ struct Zone { std::wstring name; std::string kind; double cx = 0, cy = 0; std::v
 struct PoiData { std::vector<Poi> points; std::vector<Zone> zones; std::wstring attribution; };
 bool ParsePois(const std::string& json, PoiData& out);
 
+// ---------------- AI food spawn data (VulnonaMAP Gateway) ----------------
+struct Spawn { std::wstring name; std::string type; std::string kind; double x = 0, y = 0; };   // kind: animal | plant | mineral
+bool ParseSpawns(const std::string& json, std::vector<Spawn>& out);
+
+// ---------------- view / marker sizing helpers (Mini-Map mode, marker sizes, numpad) ----------------
+int ClampPct(int v, int lo, int hi);                       // clamp a size percentage
+int StepPct(int v, int dir, int lo, int hi, int step = 10); // next/previous size step
+// Marker scale factor: sizePct/100 in Fixed mode; in Track mode it also follows the zoom (relative to refScale, softly, clamped).
+double MarkerFactor(int sizePct, bool trackZoom, double viewScale, double refScale);
+const wchar_t* SizePresetName(int pct);                    // S / M / L / XL / custom percentage label
+struct ViewState { int x = 0, y = 0, w = 760, h = 600; double scale = 0; int opacity = 92; };
+// Keeps a window rect on the virtual desktop; recentres when it is fully off-screen.
+ViewState ClampViewRect(ViewState v, int minW, int minH, int vx, int vy, int vw, int vh);
+
 // ---------------- crypto (same design as Mini Map Quest multiplayer) ----------------
 typedef std::vector<unsigned char> Bytes;
 std::string Hex(const unsigned char* d, size_t n);

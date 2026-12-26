@@ -342,4 +342,39 @@ bool ParsePois(const std::string& json, PoiData& out) {
         out.zones.push_back(q); }
     return true; }
 
+
+bool ParseSpawns(const std::string& json, std::vector<Spawn>& out) {
+    JV j; if (!JsonParse(json, j) || j.t != JV::OBJ) return false;
+    out.clear();
+    if (const JV* p = j.get("spawns"); p && p->t == JV::ARR) for (auto& e : p->a) { Spawn q; q.name = FromUtf8(JStr(e, "name")); q.type = JStr(e, "type"); q.kind = JStr(e, "kind", "plant"); q.x = JNum(e, "x"); q.y = JNum(e, "y"); out.push_back(q); }
+    return true; }
+
+int ClampPct(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+int StepPct(int v, int dir, int lo, int hi, int step) {
+    if (step <= 0) step = 10;
+    int n;
+    if (dir > 0) n = (v / step + 1) * step;
+    else { n = (v / step) * step; if (n == v) n = v - step; }
+    return ClampPct(n, lo, hi); }
+double MarkerFactor(int sizePct, bool trackZoom, double viewScale, double refScale) {
+    double f = ClampPct(sizePct, 40, 300) / 100.0;
+    if (trackZoom && refScale > 0 && viewScale > 0) {
+        double z = pow(viewScale / refScale, 0.35);
+        if (z < 0.6) z = 0.6; if (z > 2.5) z = 2.5;
+        f *= z;
+    }
+    return f; }
+const wchar_t* SizePresetName(int pct) {
+    switch (pct) { case 70: return L"S"; case 100: return L"M"; case 140: return L"L"; case 190: return L"XL"; }
+    return L"custom"; }
+ViewState ClampViewRect(ViewState v, int minW, int minH, int vx, int vy, int vw, int vh) {
+    if (vw <= 0 || vh <= 0) return v;
+    if (v.w < minW) v.w = minW; if (v.h < minH) v.h = minH;
+    if (v.w > vw) v.w = vw; if (v.h > vh) v.h = vh;
+    bool off = v.x + v.w < vx + 40 || v.x > vx + vw - 40 || v.y + v.h < vy + 20 || v.y > vy + vh - 20;
+    if (off) { v.x = vx + (vw - v.w) / 2; v.y = vy + (vh - v.h) / 2; return v; }
+    if (v.x < vx) v.x = vx; if (v.y < vy) v.y = vy;
+    if (v.x + v.w > vx + vw) v.x = vx + vw - v.w; if (v.y + v.h > vy + vh) v.y = vy + vh - v.h;
+    return v; }
+
 }  // namespace isle
