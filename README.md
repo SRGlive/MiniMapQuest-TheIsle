@@ -1,7 +1,7 @@
 # MMQ: The Isle Edition
 
 **A free map companion and encrypted pack tracker for *The Isle* (Evrima).**
-Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.4.
+Made to look and work like Mini Map Quest, the Tarkov map app, so anyone who knows MMQ feels at home. Version 1.5.
 
 One small Windows program (MiniMapQuest_TheIsle.exe, about 0.8 MB). Nothing to install, no account, no ads, no payment.
 It does not start with Windows, and it does not touch your audio.
@@ -72,7 +72,8 @@ Other text you copy (chat, links, notes) is ignored.
 | Move window | Drag the title bar |
 | Resize | Drag any edge or corner |
 | Zoom | Mouse wheel (or + / -) |
-| Pan | Drag the map |
+| Pan | Drag the map (your next GPS copy still snaps back to you while Snap & zoom on GPS copy is on) |
+| Snap & zoom on GPS copy | On by default. Menu > View > Snap & zoom on GPS copy turns it off or on |
 | Navigate to a pin or packmate | Click it (distance, bearing, ETA appear at the bottom). Esc clears the target. |
 | Add pin / ping / navigate | Right-click the map |
 | Ping / rally at a spot | Double-click the map (sent to the pack if you are in a room) |
@@ -85,6 +86,14 @@ Other text you copy (chat, links, notes) is ignored.
 | Map Style | **Detailed / Light / Dark** picker (top bar), or Menu > Map & Style |
 | Marker sizes | **Markers** button (bottom bar): S / M / L / XL or +/-10% for player, packmates, POIs and pins |
 | Quests & Survival Goals | **Quests** button (bottom bar) - placeholder for future Isle objectives |
+
+## Version 1.5: Snap & zoom on GPS copy
+
+- **Snap & zoom on GPS copy (on by default):** every time you copy your Asset Location in game, the main map jumps straight to your player pin **and zooms in to 335%** of the whole-map (Fit) view. If you are already zoomed in closer than 335%, it centers on you and keeps your closer zoom; it never zooms out.
+- **Panning does not turn it off.** Drag the map to scout the island, and your next GPS copy still snaps back to you and zooms in. Clicking GPS again while standing still (same coordinates) also snaps back.
+- **Toggle:** **Menu > View > Snap & zoom on GPS copy**. The choice is saved in `MiniMapQuest_TheIsle.ini` as `snap_zoom_gps=1` (on) or `snap_zoom_gps=0` (off).
+- **Follow me (keep centered)** is a separate option and stays off by default. When it is on, the map stays centered on you after every position update, but dragging the map turns it off, and it never changes your zoom. **Snap & zoom on GPS copy** works whether Follow me is on or off.
+- Demo Mode's simulated walking never snaps or zooms the map; only real GPS copies from the clipboard do.
 
 ## Version 1.4: all-in-one update
 

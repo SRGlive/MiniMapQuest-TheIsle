@@ -32,7 +32,7 @@ using namespace isle;
 using namespace Gdiplus;
 
 static const wchar_t* APP_TITLE = L"MMQ: The Isle Edition";
-static const wchar_t* APP_VER = L"1.4";
+static const wchar_t* APP_VER = L"1.5";
 
 // ---------------------------------------------------------------- utilities
 static std::wstring ExeDir() { wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); std::wstring s = b; size_t p = s.find_last_of(L"\\/"); return s.substr(0, p); }
@@ -85,6 +85,7 @@ struct Settings {
     int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT, winW = 760, winH = 600;
     int opacity = 100;         // v0.1.4: main window is always fully opaque (no main-map opacity control)
     bool clickThrough = false, topmost = false, trail = true, compass = true, follow = false, roster = true, toolbar = true;
+    bool snapZoomGps = true;   // v1.5: a GPS clipboard copy snaps the main map to you and zooms in (never zooms out); panning does not turn this off
     bool showWater = true, showLocations = true, showSanct = true, showMigr = true, showGrid = true, peerTrails = true;
     bool hotkeys = false, demoPeers = true;
     double speed = 5.0;        // assumed travel speed m/s for ETA
@@ -188,7 +189,7 @@ static void LoadSettings() {
     s.winX = IniInt(L"win_x", CW_USEDEFAULT); s.winY = IniInt(L"win_y", CW_USEDEFAULT); s.winW = IniInt(L"win_w", 760); s.winH = IniInt(L"win_h", 600);
     s.opacity = 100;   // v0.1.4: main map is always fully solid; any saved opacity is ignored
     s.clickThrough = IniInt(L"click_through", 0) != 0; s.topmost = IniInt(L"always_on_top", 0) != 0; s.trail = IniInt(L"trail", 1) != 0;   // main window is not always-on-top by default, so Alt-Tab works
-    s.compass = IniInt(L"compass_ring", 1) != 0; s.follow = IniInt(L"follow_player", 0) != 0; s.roster = IniInt(L"roster", 1) != 0; s.toolbar = IniInt(L"toolbar", 1) != 0;
+    s.compass = IniInt(L"compass_ring", 1) != 0; s.follow = IniInt(L"follow_player", 0) != 0; s.snapZoomGps = IniInt(L"snap_zoom_gps", 1) != 0; s.roster = IniInt(L"roster", 1) != 0; s.toolbar = IniInt(L"toolbar", 1) != 0;
     s.showWater = IniInt(L"layer_water", 1) != 0; s.showLocations = IniInt(L"layer_locations", 1) != 0; s.showSanct = IniInt(L"layer_sanctuaries", 1) != 0;
     s.showMigr = IniInt(L"layer_migrations", 1) != 0; s.showGrid = IniInt(L"grid", 1) != 0; s.peerTrails = IniInt(L"pack_trails", 1) != 0;
     s.hotkeys = IniInt(L"hotkeys", 0) != 0; s.demoPeers = IniInt(L"demo_packmates", 1) != 0;
@@ -226,7 +227,7 @@ static void SaveSettings() {
     SaveMiniRect();
     IniSet(L"win_x", std::to_wstring(s.winX)); IniSet(L"win_y", std::to_wstring(s.winY)); IniSet(L"win_w", std::to_wstring(s.winW)); IniSet(L"win_h", std::to_wstring(s.winH));
     IniSet(L"opacity", std::to_wstring(s.opacity)); IniSet(L"click_through", s.clickThrough ? L"1" : L"0"); IniSet(L"always_on_top", s.topmost ? L"1" : L"0");
-    IniSet(L"trail", s.trail ? L"1" : L"0"); IniSet(L"compass_ring", s.compass ? L"1" : L"0"); IniSet(L"follow_player", s.follow ? L"1" : L"0"); IniSet(L"roster", s.roster ? L"1" : L"0");
+    IniSet(L"trail", s.trail ? L"1" : L"0"); IniSet(L"compass_ring", s.compass ? L"1" : L"0"); IniSet(L"follow_player", s.follow ? L"1" : L"0"); IniSet(L"snap_zoom_gps", s.snapZoomGps ? L"1" : L"0"); IniSet(L"roster", s.roster ? L"1" : L"0");
     IniSet(L"toolbar", s.toolbar ? L"1" : L"0"); IniSet(L"layer_water", s.showWater ? L"1" : L"0"); IniSet(L"layer_locations", s.showLocations ? L"1" : L"0");
     IniSet(L"layer_sanctuaries", s.showSanct ? L"1" : L"0"); IniSet(L"layer_migrations", s.showMigr ? L"1" : L"0"); IniSet(L"grid", s.showGrid ? L"1" : L"0"); IniSet(L"pack_trails", s.peerTrails ? L"1" : L"0");
     IniSet(L"hotkeys", s.hotkeys ? L"1" : L"0"); IniSet(L"demo_packmates", s.demoPeers ? L"1" : L"0"); IniSet(L"travel_speed_mps", Fmt(L"%.1f", s.speed));
@@ -538,14 +539,31 @@ static std::wstring ClipboardText() {
     if (h) { const wchar_t* p = (const wchar_t*)GlobalLock(h); if (p) { size_t n = 0; while (n < 700 && p[n]) n++; s.assign(p, n); GlobalUnlock(h); } }
     CloseClipboard(); return s;
 }
+// v1.5: snap the MAIN map to the player pin and zoom in to GPS_SNAP_ZOOM x Fit (only zoom in, never out).
+static const double GPS_SNAP_ZOOM = 3.35;
+static void SnapZoomOnGpsCopy() {
+    if (!g_set.snapZoomGps || !g_hasPos) return;
+    g_cal.WorldToNorm(g_px, g_py, g_cx, g_cy);
+    double target = FitScale() * GPS_SNAP_ZOOM;
+    if (g_scale < target) g_scale = std::min(target, 12.0);
+    StoreCurrentView();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
 static void CheckClipboard(bool force) {
     DWORD seq = GetClipboardSequenceNumber();
     if (!force && seq == g_clipSeq) return;
     g_clipSeq = seq;
     std::wstring t = ClipboardText();
-    if (t.empty() || t == g_lastClip) return;
+    if (t.empty()) return;
+    Coord c; bool isPos = ParseCoords(t, c);
+    // v1.5: clicking GPS again while standing still copies the same text; that is still a new GPS copy, so it snaps again.
+    if (t == g_lastClip && !(isPos && g_set.snapZoomGps)) return;
     g_lastClip = t;
-    Coord c; if (ParseCoords(t, c)) { if (g_demo) { g_demo = false; SetStatus(L"Demo Mode stopped - using real clipboard positions."); } UpdatePosition(c.x, c.y, c.z, c.legacy ? L"clipboard (Legacy)" : L"clipboard"); }
+    if (isPos) {
+        if (g_demo) { g_demo = false; SetStatus(L"Demo Mode stopped - using real clipboard positions."); }
+        UpdatePosition(c.x, c.y, c.z, c.legacy ? L"clipboard (Legacy)" : L"clipboard");
+        SnapZoomOnGpsCopy();   // real clipboard GPS copies only; Demo Mode never comes through here
+    }
 }
 
 // ---------------------------------------------------------------- demo / simulator
@@ -789,7 +807,7 @@ enum {
 enum {
     IDM_HELP = 100, IDM_DEMO, IDM_DEMO_PEERS, IDM_PACK, IDM_LEAVE, IDM_COPYCODE, IDM_DOWNLOAD, IDM_CUSTOM, IDM_RESETMAP, IDM_CLICK, IDM_TOPMOST, IDM_FOLLOW, IDM_TRAIL, IDM_COMPASS, IDM_ROSTER,
     IDM_TOOLBAR, IDM_HOTKEYS, IDM_GRID, IDM_L_WATER, IDM_L_LOC, IDM_L_SANCT, IDM_L_MIGR, IDM_PEERTRAILS, IDM_FIT, IDM_CENTER, IDM_CLEARTRAIL, IDM_OPENFOLDER, IDM_README, IDM_EXIT, IDM_PASTE,
-    IDM_OPACITY_BASE = 200, IDM_SPEED_BASE = 220, IDM_PIN_BASE = 300, IDM_CTX_TARGET = 400, IDM_CTX_PING, IDM_CTX_DELETE, IDM_CTX_COPY, IDM_CTX_PIN_HERE, IDM_CTX_EDITPIN = 410, IDM_ICON_1X = 411, IDM_ICON_2X, IDM_ICON_3X
+    IDM_OPACITY_BASE = 200, IDM_SPEED_BASE = 220, IDM_PIN_BASE = 300, IDM_CTX_TARGET = 400, IDM_CTX_PING, IDM_CTX_DELETE, IDM_CTX_COPY, IDM_CTX_PIN_HERE, IDM_CTX_EDITPIN = 410, IDM_ICON_1X = 411, IDM_ICON_2X, IDM_ICON_3X, IDM_SNAPZOOM = 414
 };
 static void ShowMainMenu(int x, int y) {
     HMENU m = CreatePopupMenu();
@@ -812,6 +830,7 @@ static void ShowMainMenu(int x, int y) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)ms, (std::wstring(L"Map && Style:  ") + (g_set.mapImage.empty() ? STYLE_LONG[cur] : L"Custom map")).c_str());
     HMENU view = CreatePopupMenu();
     AppendMenuW(view, MF_STRING, IDM_CENTER, L"Center on me\tNum5");
+    AppendMenuW(view, MF_STRING | (g_set.snapZoomGps ? MF_CHECKED : 0), IDM_SNAPZOOM, L"Snap & zoom on GPS copy");
     AppendMenuW(view, MF_STRING | (g_set.follow ? MF_CHECKED : 0), IDM_FOLLOW, L"Follow me (keep centered)");
     AppendMenuW(view, MF_STRING, IDM_FIT, L"Show whole map");
     AppendMenuW(view, MF_STRING | (g_set.compass ? MF_CHECKED : 0), IDM_COMPASS, L"Compass ring around me");
@@ -1379,7 +1398,7 @@ static void DrawTopBar(Graphics& g, RECT cr) {
         }
     }
     // left: title + compact live status / coords pill
-    std::wstring title = g_miniMode ? Fmt(L"MMQ Isle %ls", APP_VER) : Fmt(L"MMQ: The Isle Edition  %ls", APP_VER);
+    std::wstring title = g_miniMode ? Fmt(L"MMQ Isle %ls", APP_VER) : Fmt(L"MMQ: The Isle Edition %ls", APP_VER);
     Font* tf = MkFont(g_miniMode ? 9.5f : 11.5f, true); float tw = Measure(g, title, tf).Width; delete tf;
     Text(g, title, (float)S(10), (float)(th - S(18)) / 2.f, g_miniMode ? 9.5f : 11.5f, Color(255, 226, 228, 232), true, false);
     if (!g_miniMode) {
@@ -2331,6 +2350,7 @@ static void HandleCommand(int id) {
     case IDM_CLICK: ToggleClickThrough(); break;
     case IDM_TOPMOST: g_set.topmost = !g_set.topmost; ApplyTopmost(); break;
     case IDM_FOLLOW: g_set.follow = !g_set.follow; if (g_set.follow) CenterOnPlayer(); break;
+    case IDM_SNAPZOOM: g_set.snapZoomGps = !g_set.snapZoomGps; SaveSettings(); SetStatus(g_set.snapZoomGps ? L"Snap & zoom on GPS copy ON: each GPS copy centers the map on you and zooms in (never zooms out)." : L"Snap & zoom on GPS copy OFF.", 6000); break;
     case IDM_TRAIL: g_set.trail = !g_set.trail; break;
     case IDM_COMPASS: g_set.compass = !g_set.compass; break;
     case IDM_ROSTER: g_set.roster = !g_set.roster; break;
@@ -2766,6 +2786,61 @@ static int AppSelfTest(const std::wstring& dir) {
         g_iconFav.clear(); LoadIconFavs();
         C(IconScale(IconKey(L"water", L"Lake", 100, 200)) == 1 && IconScale(IconKey(L"food", L"Boar", -390000, 188000)) == 3, L"setting an icon back to 1x clears only that override");
         g_pins.clear();
+
+        // ---- v1.5: Snap & zoom on GPS copy ----
+        {
+            DeleteFileW((td + L"\\MiniMapQuest_TheIsle.ini").c_str());
+            LoadSettings();
+            C(g_set.snapZoomGps, L"v1.5: Snap & zoom on GPS copy is ON by default (no ini)");
+            C(wcscmp(APP_VER, L"1.5") == 0, Fmt(L"v1.5: version string is %ls", APP_VER));
+            LoadMapData();
+            HWND tw = CreateWindowExW(0, L"STATIC", L"mmq-selftest", WS_POPUP, 0, 0, 1280, 820, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            HWND savedHwnd = g_hwnd; g_hwnd = tw;
+            auto putClip = [&](const wchar_t* txt) {
+                if (!OpenClipboard(tw)) return false;
+                EmptyClipboard(); size_t n = wcslen(txt);
+                HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * 2); memcpy(GlobalLock(h), txt, (n + 1) * 2); GlobalUnlock(h);
+                SetClipboardData(CF_UNICODETEXT, h); CloseClipboard(); return true;
+            };
+            auto pct = [&]() { return g_scale / FitScale() * 100.0; };
+            auto centered = [&]() { double nx, ny; g_cal.WorldToNorm(g_px, g_py, nx, ny); return fabs(nx - g_cx) < 1e-6 && fabs(ny - g_cy) < 1e-6; };
+            const wchar_t* A = L"-123,456.789, 234,567.891, 12,345.6";
+            const wchar_t* B = L"210,000.5, -80,250.25, 9,000.0";
+            g_hasPos = false; g_lastClip.clear(); g_clipSeq = 0; g_demo = false;
+            // 1) zoomed out to Fit (100%): GPS copy centers and zooms in to ~335%
+            FitMap(); putClip(A); CheckClipboard(false);
+            C(g_hasPos && centered(), L"v1.5: GPS copy at 100 pct Fit centers the map on the player pin");
+            C(pct() > 320 && pct() < 350, Fmt(L"v1.5: GPS copy at 100 pct Fit zooms in to %.0fpct (target 320-350pct)", pct()));
+            // 2) already zoomed in closer (500%): centers without zooming out
+            g_scale = FitScale() * 5.0; g_cx = 0.1; g_cy = 0.9; putClip(B); CheckClipboard(false);
+            C(centered(), L"v1.5: GPS copy while at 500 pct centers the map on the new pin");
+            C(fabs(pct() - 500) < 1.0, Fmt(L"v1.5: GPS copy while at 500 pct does not zoom out (now %.0fpct)", pct()));
+            // 3) manual pan, then GPS copy (same coordinates as last time, standing still) still snaps and zooms
+            g_cx += 0.2; g_cy -= 0.15; g_scale = FitScale();
+            bool wasOff = !centered();
+            putClip(B); CheckClipboard(false);
+            C(wasOff && centered(), L"v1.5: after panning, the next GPS copy (even with unchanged coordinates) snaps back to the pin");
+            C(pct() > 320 && pct() < 350, Fmt(L"v1.5: after panning, the next GPS copy zooms in to %.0fpct", pct()));
+            // 4) Demo Mode position updates never snap or zoom
+            g_cx = 0.3; g_cy = 0.3; g_scale = FitScale(); g_demo = true;
+            UpdatePosition(g_px + 5000, g_py + 5000, g_pz, L"demo");
+            C(!centered() && fabs(pct() - 100) < 1.0, Fmt(L"v1.5: Demo Mode movement does not snap or zoom (%.0fpct)", pct()));
+            g_demo = false;
+            // 5) toggle OFF disables snap and persists to ini
+            g_set.snapZoomGps = false; SaveSettings();
+            LoadSettings();
+            C(!g_set.snapZoomGps && IniInt(L"snap_zoom_gps", 1) == 0, L"v1.5: Snap & zoom OFF persists to INI as snap_zoom_gps=0");
+            g_cx = 0.3; g_cy = 0.3; g_scale = FitScale(); double ox = g_cx, oy = g_cy;
+            putClip(A); CheckClipboard(false);
+            C(fabs(g_cx - ox) < 1e-9 && fabs(g_cy - oy) < 1e-9 && fabs(pct() - 100) < 1.0, L"v1.5: with Snap & zoom OFF, a GPS copy moves the pin but leaves the view alone");
+            g_set.snapZoomGps = true; SaveSettings(); LoadSettings();
+            C(g_set.snapZoomGps && IniInt(L"snap_zoom_gps", 0) == 1, L"v1.5: Snap & zoom ON persists to INI as snap_zoom_gps=1");
+            // non-position clipboard text never moves the view
+            g_cx = 0.3; g_cy = 0.3; putClip(L"hello pack"); CheckClipboard(false);
+            C(fabs(g_cx - 0.3) < 1e-9, L"v1.5: non-coordinate clipboard text does not snap the map");
+            g_hwnd = savedHwnd; if (tw) DestroyWindow(tw);
+            g_hasPos = false;
+        }
         g_dataDir = saved;
     }
     if (f) { fwprintf(f, L"\n%d/%d app checks passed\n", checks - af, checks); fclose(f); }
@@ -2793,7 +2868,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon; RegisterClassExW(&wc);
     int x = g_set.winX, y = g_set.winY;
     if (x != CW_USEDEFAULT) { RECT r{x, y, x + g_set.winW, y + g_set.winH}; if (!MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = y = CW_USEDEFAULT; } }
-    HWND h = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW | (g_set.topmost ? WS_EX_TOPMOST : 0), L"MMQIsleMain", APP_TITLE, WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+    HWND h = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW | (g_set.topmost ? WS_EX_TOPMOST : 0), L"MMQIsleMain", (std::wstring(APP_TITLE) + L" " + APP_VER).c_str(), WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
         x == CW_USEDEFAULT ? CW_USEDEFAULT : x, y == CW_USEDEFAULT ? CW_USEDEFAULT : y, g_set.winW, g_set.winH, nullptr, nullptr, hi, nullptr);
     if (!h) return 1;
     ApplyOpacity();
